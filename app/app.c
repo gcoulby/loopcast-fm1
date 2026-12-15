@@ -26,8 +26,8 @@ static uint8_t set_dirty;                /* changed since the last save: SAVE is
 static const char *const BTN_NAME[NB] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ",
                                          "PLAY", "REC", "OCT-", "OCT+"};
 static const char *const ENC_NAME[NE] = {"SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"};
-static const uint16_t CH_COL[LC_CHANNELS] = {RGB(242, 120, 72), RGB(86, 190, 255), RGB(120, 220, 140),
-                                             RGB(220, 130, 235)};
+static const uint16_t CH_COL[LC_CHANNELS] = {RGB(255, 168, 128), RGB(128, 204, 246), RGB(148, 230, 178),
+                                             RGB(210, 164, 242)};   /* peach, sky, mint, lilac */
 
 /* ------------------------------------------------------------------ audio --- */
 static lc_scene scene;
@@ -214,7 +214,11 @@ static struct {
     int32_t turns[NE];                   /* detents since boot, per encoder */
     uint32_t turned_at[NE];              /* when each was last turned: it shows lit for a moment */
     float meter[LC_CHANNELS];            /* each channel's level as shown: rises at once, falls away */
-    uint32_t scope_at;                   /* when the rings were last drawn */
+    float spin[LC_CHANNELS];             /* each record's speed, revolutions a second */
+    float ang[LC_CHANNELS];              /* each record's angle, radians */
+    float arm[LC_CHANNELS];              /* each tonearm: 0 parked, 1 on the record */
+    uint32_t cell_at[LC_CHANNELS];       /* when each deck was last drawn */
+    uint32_t anim_at;                    /* the last animation step */
     uint32_t peak_at;                    /* when the load peaks were last read */
     uint32_t peak_total, peak_c0, peak_c1;   /* the peaks over the last second, tenths of a per cent */
     uint8_t redraw;
@@ -512,10 +516,20 @@ static void load_text(const load_t *l, uint32_t peak, char *t)   /* "average/pea
     text_cat(t, n);
 }
 
-/* The look: a deep indigo ground, a colour for each channel, and four concentric loop rings that breathe with what
- * each channel is playing. The dot at the top of a ring is where its loop will begin. */
-#define BG RGB(10, 8, 22)
-#define CARD_BG RGB(28, 24, 52)
+/* The look: a lofi night, pastel colours, and a pixel-art record deck for each channel. A record spins while its
+ * channel sounds and coasts to a stop; the tonearm lifts away when the channel is muted; the bars along the bottom
+ * count the voices and jump with the level. Art pixels are 2 x 2 screen pixels. */
+#define BG RGB(22, 17, 40)
+#define CARD_BG RGB(40, 32, 66)
+#define PLINTH RGB(52, 40, 78)
+#define PLINTH_DK RGB(36, 29, 60)
+#define VINYL RGB(24, 19, 38)
+#define VINYL_GROOVE RGB(34, 28, 52)
+#define VINYL_RIM RGB(48, 40, 70)
+#define VINYL_SHINE RGB(170, 158, 215)
+#define TAG RGB(120, 108, 160)
+#define ARM RGB(226, 220, 238)
+#define ARM_KNOB RGB(150, 138, 180)
 
 static uint16_t shade(uint16_t c, uint32_t k)    /* c at k / 16 of its brightness */
 {
@@ -523,93 +537,142 @@ static uint16_t shade(uint16_t c, uint32_t k)    /* c at k / 16 of its brightnes
     return (uint16_t)(((r * k / 16u) << 11) | ((g * k / 16u) << 5) | (b * k / 16u));
 }
 
-static void ring(int32_t cx, int32_t cy, float rad, float half, uint16_t col)   /* an annulus, row by row */
+/* a 3 x 5 pixel font: the rows of each glyph, three bits a row */
+static const char PX_MAP[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/-+%.";
+static const uint8_t PX_ROWS[sizeof PX_MAP - 1][5] = {
+    {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7},
+    {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7}, {2, 5, 7, 5, 5}, {6, 5, 6, 5, 6},
+    {3, 4, 4, 4, 3}, {6, 5, 5, 5, 6}, {7, 4, 6, 4, 7}, {7, 4, 6, 4, 4}, {3, 4, 5, 5, 3}, {5, 5, 7, 5, 5},
+    {7, 2, 2, 2, 7}, {1, 1, 1, 5, 2}, {5, 5, 6, 5, 5}, {4, 4, 4, 4, 7}, {5, 7, 7, 5, 5}, {6, 5, 5, 5, 5},
+    {2, 5, 5, 5, 2}, {6, 5, 6, 4, 4}, {2, 5, 5, 7, 3}, {6, 5, 6, 5, 5}, {3, 4, 2, 1, 6}, {7, 2, 2, 2, 2},
+    {5, 5, 5, 5, 7}, {5, 5, 5, 5, 2}, {5, 5, 7, 7, 5}, {5, 5, 2, 5, 5}, {5, 5, 2, 2, 2}, {7, 1, 2, 4, 7},
+    {1, 1, 2, 4, 4}, {0, 0, 7, 0, 0}, {0, 2, 7, 2, 0}, {5, 1, 2, 4, 5}, {0, 0, 0, 0, 2}};
+
+static int32_t px_text(int32_t x, int32_t y, int32_t sc, const char *s, uint16_t col)   /* returns the x after it */
 {
-    float ro = rad + half, ri = rad - half;
-    int32_t y;
-    for (y = (int32_t)(cy - ro); y <= (int32_t)(cy + ro) + 1; y++) {
-        float dy = (float)(y - cy), o2 = ro * ro - dy * dy, i2 = ri * ri - dy * dy;
-        int32_t xo, xi;
-        if (o2 <= 0.0f)
+    for (; *s; s++, x += 4 * sc) {
+        uint32_t g, r, b;
+        for (g = 0; g < sizeof PX_MAP - 1u && PX_MAP[g] != *s; g++)
+            ;
+        if (g == sizeof PX_MAP - 1u)
             continue;
-        xo = (int32_t)fm_sqrtf(o2);
-        if (i2 <= 0.0f) {
-            cv_rect(cx - xo, y, 2 * xo + 1, 1, col);
-            continue;
-        }
-        xi = (int32_t)fm_sqrtf(i2);
-        cv_rect(cx - xo, y, xo - xi + 1, 1, col);
-        cv_rect(cx + xi, y, xo - xi + 1, 1, col);
+        for (r = 0; r < 5u; r++)
+            for (b = 0; b < 3u; b++)
+                if (PX_ROWS[g][r] >> (2u - b) & 1u)
+                    cv_rect(x + (int32_t)b * sc, y + (int32_t)r * sc, sc, sc, col);
     }
+    return x;
 }
 
-static void draw_scope(void)             /* the rings, 152 x 152 */
+static int32_t px_width(int32_t sc, const char *s)
 {
-    static const float R[LC_CHANNELS] = {69.0f, 55.0f, 41.0f, 27.0f};
-    int c;
+    int32_t n = 0;
+    while (s[n])
+        n++;
+    return n ? n * 4 * sc - sc : 0;
+}
+
+static void lpx(int32_t x, int32_t y, uint16_t c) { cv_rect(x * 2, y * 2, 2, 2, c); }   /* one art pixel */
+
+static void lline(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)   /* a line of art pixels */
+{
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1, n = dx > dy ? dx : dy, i;
+    for (i = 0; i <= n; i++)
+        lpx(n ? x0 + (x1 - x0) * i / n : x0, n ? y0 + (y1 - y0) * i / n : y0, c);
+}
+
+/* one deck: a 116 x 76 pixel cell, 58 x 38 art pixels. The record's centre is (20, 19), its radius 15; the arm's
+ * pivot is (50, 7), and its tip rests at (51, 24) or lies on the record at (34, 13) */
+static void draw_cell(int c)
+{
+    const int sel = c == set.sel, mute = set.mute[c];
+    const uint16_t col = CH_COL[c], edge = sel ? col : PLINTH_DK;
+    const int32_t col_x = 2 + (c & 1) * 118, row_y = 30 + (c >> 1) * 78;
+    const float sa = fm_sinf(ui.ang[c]), ca = fm_cosf(ui.ang[c]);
+    int32_t x, y, tx, ty;
     char t[4];
-    int32_t w;
-    cv_begin(152, 152, BG);
-    for (c = LC_CHANNELS - 1; c >= 0; c--) {
-        float m = ui.meter[c];
-        int mute = set.mute[c], live = lc_voices(&scene, c) > 0;
-        uint16_t col = mute ? shade(CH_COL[c], 3) : shade(CH_COL[c], live ? 9u + (uint32_t)(m * 7.0f) : 5u);
-        ring(76, 76, R[c], 1.5f + (mute ? 0.0f : m * 3.5f), col);
-        if (c == set.sel) {              /* the selected loop: a bright origin and a thin halo */
-            ring(76, 76, R[c] + 6.5f, 0.5f, shade(CH_COL[c], 7));
-            cv_rect(76 - 4, 76 - (int32_t)R[c] - 4, 9, 9, C_WHITE);
+    cv_begin(116, 76, BG);
+    for (y = 1; y <= 36; y++)                /* the plinth, its corners cut, a lit top edge */
+        for (x = 1; x <= 56; x++) {
+            int corner = (x == 1 || x == 56) && (y == 1 || y == 36);
+            if (corner)
+                continue;
+            lpx(x, y, x == 1 || x == 56 || y == 1 || y == 36 ? edge : (y == 2 ? shade(PLINTH, 13) : PLINTH));
+        }
+    for (y = 4; y <= 34; y++)                /* the record */
+        for (x = 5; x <= 35; x++) {
+            float dx = (float)(x - 20), dy = (float)(y - 19), d2 = dx * dx + dy * dy, d, along, across;
+            uint16_t px;
+            if (d2 > 225.0f)
+                continue;
+            d = fm_sqrtf(d2);
+            along = dx * ca + dy * sa;
+            across = dx * sa - dy * ca;
+            if (d <= 1.2f) {
+                px = BG;                     /* the spindle */
+            } else if (d <= 5.5f) {
+                px = mute ? shade(col, 5) : shade(col, 14);     /* the label, with a notch that turns */
+                if (along > 2.5f && across * across < 0.7f)
+                    px = BG;
+            } else if (d > 14.0f) {
+                px = VINYL_RIM;
+            } else if (along > 6.0f && along < 13.0f && across * across < 0.45f) {
+                px = mute ? VINYL_RIM : VINYL_SHINE;            /* the shine, a ray that turns with the record */
+            } else if (along < -6.0f && along > -13.0f && across * across < 0.45f) {
+                px = VINYL_RIM;
+            } else {
+                px = ((int32_t)d & 1) ? VINYL_GROOVE : VINYL;
+            }
+            lpx(x, y, px);
+        }
+    {                                        /* the tonearm: parked when muted, lying on the record otherwise */
+        float a = ui.arm[c];
+        tx = 51 - (int32_t)(20.0f * a + 0.5f);
+        ty = 24 - (int32_t)(9.0f * a + 0.5f);
+        lline(50, 7, tx, ty, ARM);
+        lpx(tx, ty, mute ? ARM_KNOB : col);
+        lpx(49, 6, ARM_KNOB);
+        lpx(50, 6, ARM_KNOB);
+        lpx(51, 6, ARM_KNOB);
+        lpx(49, 7, ARM_KNOB);
+        lpx(51, 7, ARM_KNOB);
+        lpx(49, 8, ARM_KNOB);
+        lpx(50, 8, ARM_KNOB);
+        lpx(51, 8, ARM_KNOB);
+    }
+    {                                        /* the bars: one for each voice sounding, jumping with the level */
+        int v = lc_voices(&scene, c), i;
+        if (mute) {
+            px_text(78, 60, 2, "MUTE", C_HI);
         } else {
-            cv_rect(76 - 2, 76 - (int32_t)R[c] - 2, 5, 5, shade(CH_COL[c], mute ? 4u : 12u));
+            for (i = 0; i < SYN_VOICES; i++) {
+                int32_t h = 1;
+                if (i < v) {
+                    float wob = 0.55f + 0.45f * fm_sinf(ui.ang[c] * 1.7f + (float)i * 1.3f);
+                    h = 2 + (int32_t)(ui.meter[c] * 7.0f * wob);
+                }
+                for (y = 0; y < h; y++)
+                    lpx(38 + 2 * i, 35 - y, i < v ? col : shade(PLINTH, 8));
+            }
         }
     }
-    t[0] = (char)('1' + set.sel);
+    t[0] = (char)('1' + c);
     t[1] = 0;
-    w = text_w(&FONT_L, t);
-    cv_text(76 - w / 2, 76 - 16, &FONT_L, t, set.mute[set.sel] ? C_DIM : CH_COL[set.sel]);
-    cv_blit(4, 34);
-}
-
-static void draw_side(void)              /* the channel list with polyphony pips, and each core's load */
-{
-    int c;
-    int32_t i;
-    char t[12];
-    cv_begin(78, 152, BG);
-    for (c = 0; c < LC_CHANNELS; c++) {
-        int32_t y = c * 23;
-        int sel = c == set.sel, mute = set.mute[c], v = lc_voices(&scene, c);
-        cv_rect(0, y, 78, 21, sel ? CARD_BG : BG);
-        cv_rect(0, y, 3, 21, mute ? C_DIM : CH_COL[c]);
-        t[0] = (char)('1' + c);
-        t[1] = 0;
-        cv_text(9, y + 2, &FONT_B, t, sel ? C_WHITE : C_GRAY);
-        cv_text(26, y + 0, &FONT_XS, lc_core_of(c) ? "C1" : "C0", C_DIM);
-        if (mute)
-            cv_text(44, y + 0, &FONT_XS, "MUTE", C_HI);
-        for (i = 0; i < SYN_VOICES; i++)
-            cv_rect(26 + i * 6, y + 15, 4, 4, i < v ? (mute ? C_DIM : CH_COL[c]) : (sel ? C_LINE : CARD_BG));
-    }
-    for (c = 0; c < 2; c++) {            /* the cores' load: average, then the peak of the last second */
-        const load_t *l = c ? &load_c1 : &load_c0;
-        uint32_t pk = c ? ui.peak_c1 : ui.peak_c0, pct = (l->avg_q8 >> 8) / 10u;
-        int32_t y = 98 + c * 28;
-        cv_text(2, y, &FONT_XS, c ? "CORE 1" : "CORE 0", C_GRAY);
-        load_text(l, pk, t);
-        cv_text(76 - text_w(&FONT_XS, t), y, &FONT_XS, t, pk > 800u ? C_HI : C_WHITE);
-        cv_rect(2, y + 14, 74, 4, CARD_BG);
-        cv_rect(2, y + 14, (int32_t)(pct > 100u ? 100u : pct) * 74 / 100, 4, pk > 800u ? C_HI : C_AMB);
-    }
-    cv_blit(158, 34);
+    px_text(6, 6, 2, t, sel ? C_WHITE : shade(col, 11));
+    px_text(6, 62, 2, lc_core_of(c) ? "C1" : "C0", TAG);
+    cv_blit((uint32_t)col_x, (uint32_t)row_y);
+    ui.cell_at[c] = plat_ms();
 }
 
 static void card(int k, const char *label, const char *value, int32_t fill)   /* a knob's label, value and bar */
 {
     int32_t x = 4 + k * 58;
     int lit = ui.turned_at[EN_K1 + k] && plat_ms() - ui.turned_at[EN_K1 + k] < 300u;
-    cv_rect(x, 0, 56, 50, CARD_BG);
-    cv_rect(x, 0, 56, 2, lit ? C_WHITE : CH_COL[set.sel]);
-    cv_text(x + 5, 5, &FONT_XS, label, lit ? C_WHITE : C_GRAY);
-    cv_text(x + 5, 16, &FONT_M, value, C_WHITE);
+    cv_rect(x, 1, 56, 49, CARD_BG);
+    cv_rect(x + 1, 0, 54, 1, CARD_BG);
+    cv_rect(x, 1, 56, 2, lit ? C_WHITE : CH_COL[set.sel]);
+    px_text(x + 5, 7, 2, label, lit ? C_WHITE : shade(CH_COL[set.sel], 11));
+    cv_text(x + 5, 21, &FONT_B, value, C_WHITE);
     cv_rect(x + 5, 42, 46, 3, BG);
     if (fill > 0)
         cv_rect(x + 5, 42, fill, 3, CH_COL[set.sel]);
@@ -618,30 +681,37 @@ static void card(int k, const char *label, const char *value, int32_t fill)   /*
 static void draw(void)
 {
     char t[24], v[12];
-    int32_t x;
+    int32_t x, i;
     int c = set.sel;
-    uint32_t now = plat_ms(), i;
-    /* the header: the name in the four channel colours, the cores and the load, or a message for a moment */
-    cv_begin(240, 32, BG);
+    uint32_t now = plat_ms();
+    /* the header: the name in pixels and the colours of the channels, each core's load, or a message for a moment */
+    cv_begin(240, 28, BG);
     if (now < ui.msg_until) {
-        x = cv_text(10, 6, &FONT_B, ui.msg[0], C_WHITE);
-        cv_text(x + 8, 6, &FONT_B, ui.msg[1], C_HI);
+        x = cv_text(10, 5, &FONT_B, ui.msg[0], C_WHITE);
+        cv_text(x + 8, 5, &FONT_B, ui.msg[1], C_HI);
     } else {
-        x = 10;
+        x = 8;
         for (i = 0; APP_NAME[i]; i++) {
             char g[2] = {APP_NAME[i], 0};
-            x = cv_text(x, 6, &FONT_B, g, CH_COL[i * LC_CHANNELS / 8u]);
+            x = px_text(x, 6, 3, g, CH_COL[i * LC_CHANNELS / 8]);
         }
-        cv_text(x + 8, 10, &FONT_XS, two_cores ? "2 CORES" : "1 CORE", two_cores ? C_DIM : C_HI);
-        load_text(&load_total, ui.peak_total, t);
-        x = 232 - text_w(&FONT_B, t);
-        cv_text(x, 6, &FONT_B, t, ui.peak_total > 800u ? C_HI : C_WHITE);
-        cv_text(x - 14, 10, &FONT_XS, "L", C_GRAY);
+        t[0] = 'C';
+        t[1] = '0';
+        t[2] = ' ';
+        load_text(&load_c0, ui.peak_c0, t + 3);
+        px_text(240 - 6 - px_width(2, t), 2, 2, t, ui.peak_c0 > 800u ? C_HI : shade(C_WHITE, 12));
+        if (two_cores) {
+            t[1] = '1';
+            load_text(&load_c1, ui.peak_c1, t + 3);
+            px_text(240 - 6 - px_width(2, t), 15, 2, t, ui.peak_c1 > 800u ? C_HI : shade(C_WHITE, 12));
+        } else {
+            px_text(240 - 6 - px_width(2, "ONE CORE"), 15, 2, "ONE CORE", C_HI);
+        }
     }
-    cv_rect(4, 28, 232, 1, C_LINE);
     cv_blit(0, 0);
-    draw_scope();
-    draw_side();
+    for (c = 0; c < LC_CHANNELS; c++)
+        draw_cell(c);
+    c = set.sel;
     cv_begin(240, 52, BG);                   /* K1 to K4: the selected channel */
     int_text(set.level[c], v);
     card(0, "LEVEL", v, set.level[c] * 46 / 100);
@@ -706,23 +776,34 @@ void app_frame(void)
             ui.redraw = 1;
         }
     }
-    {                                        /* the rings breathe: about 25 a second while anything moves */
-        int moving = 0;
+    {                                        /* the decks: records turn, arms swing, bars jump */
+        uint32_t dt = now - ui.anim_at;
+        int moving[LC_CHANNELS];
+        ui.anim_at = now;
+        dt = dt > 100u ? 100u : dt;
         for (i = 0; i < LC_CHANNELS; i++) {
-            float m = scene.ch[i].peak * 2.5f, was = ui.meter[i];
+            float m = scene.ch[i].peak * 2.5f, was = ui.meter[i], spin = ui.spin[i], arm = ui.arm[i];
+            float k = (float)dt * 0.006f, goal = set.mute[i] ? 0.0f : 1.0f, step = (float)dt * 0.0025f;
             m = m > 1.0f ? 1.0f : m;
             ui.meter[i] = m > was ? m : was * 0.88f;
             if (ui.meter[i] < 0.01f)
                 ui.meter[i] = 0.0f;
-            moving |= ui.meter[i] != was;
+            ui.spin[i] += ((lc_voices(&scene, (int)i) > 0 && !set.mute[i] ? 0.55f : 0.0f) - spin) * (k > 1.0f ? 1.0f : k);
+            if (ui.spin[i] < 0.004f)
+                ui.spin[i] = 0.0f;
+            ui.ang[i] += ui.spin[i] * 6.2831853f * (float)dt * 0.001f;
+            if (ui.ang[i] > 6.2831853f)
+                ui.ang[i] -= 6.2831853f;
+            ui.arm[i] = arm < goal ? (arm + step > goal ? goal : arm + step) : (arm - step < goal ? goal : arm - step);
+            moving[i] = ui.meter[i] != was || ui.spin[i] != spin || ui.arm[i] != arm;
         }
         if (ui.redraw) {
             ui.redraw = 0;
-            ui.scope_at = now;
             draw();
-        } else if (moving && now - ui.scope_at >= 40u) {
-            ui.scope_at = now;
-            draw_scope();
+        } else {
+            for (i = 0; i < LC_CHANNELS; i++)
+                if (moving[i] && now - ui.cell_at[i] >= 50u)
+                    draw_cell((int)i);
         }
     }
 }
