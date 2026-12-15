@@ -50,17 +50,17 @@ A channel's output sounds the same on its own as it does in the mix. That is wha
 
 ## 3. Your first loop
 
-1. **Switch it on.** A small loop in C minor is waiting: a pad, a bass, an arpeggio and a lead. Press **PLAY**. The records spin, and a dot on each ring runs round with the beat.
-2. **Choose a channel.** Turn **SELECT**. The frame moves to the next deck.
-3. **Change its sound.** Turn **PRESET** to step through the channel's presets, and **ALGORITHM** to change the engine itself.
-4. **Shape it.** Press **EDIT** to open the engine's pages. Four knobs, K1 to K4, change the four values shown at the bottom of the screen.
-5. **Change the tempo.** Press **GLO**. K1 sets the tempo, and K2 sets the loop to 1, 2 or 4 bars.
-6. **Add a note.** Press **SEQ**, turn K1 to pick a step, then turn K2 to give it a note. The step's dot on the ring lights up.
-7. **Or play one in.** Press **REC**, then play a key while the loop runs. The note lands on the step nearest to it.
-8. **Mute a channel.** Press **HOME** to get to the home page, then **HOME** again. The tonearm lifts away.
-9. **Save.** Press **SAVE**.
+1. **Switch it on.** The first scene, FIRST LOOP, is waiting: a pad, a bass, an electric piano and a glass lead in C minor. Press **PLAY**. The records spin, and a dot on each ring runs round with the beat.
+2. **Choose a scene.** Press **GLO** for the scene list. Turn **PRESET** to change genre (LOFI, HIP HOP, AMBIENT, SYNTH, SOUL, MOODY), and **K1** to move through the scenes.
+3. **Choose a channel.** Turn **SELECT**. The frame moves to the next deck.
+4. **Change its sound.** Turn **PRESET** to step through the channel's presets, and **ALGORITHM** to change the engine itself.
+5. **Shape it.** Press **EDIT**. A menu opens: INSTRUMENT, SEQUENCE and SCENE. Turn **SELECT** to choose and press **EDIT** to go in. Now **SELECT** walks through the part's sections, and the four knobs edit the one you are on.
+6. **Add notes.** Press **SEQ**. The white keys along the bottom are the sixteen steps, and a key is lit where its step has a note. Tap an empty step to give it a note. Hold a step and play any key to give it that note.
+7. **Or play them in.** Press **REC**, then play. The notes land on the steps as the loop runs.
+8. **Mute a channel.** Press **HOME**, then **HOME** again. The tonearm lifts away.
+9. **Save.** Press **SAVE**. The scene goes to the place named on the scene page.
 
-![The step page: step 4 of the pattern has the note F3](img/step.png "The step page")
+![The step page: the keys along the bottom are the steps](img/step.png "The step page")
 
 ---
 
@@ -82,41 +82,66 @@ The screen is a lofi night with four record decks.
 
 | Control | What it does |
 | --- | --- |
-| Keys | Play the selected channel. The scale lock and the channel's chord mode apply. Harder keys are louder. |
-| SELECT | Picks the channel, 1 to 4. |
-| PRESET | The next or last preset of the channel's engine. |
+| Keys | Play the selected channel. The scale lock and the channel's chord mode apply. Harder keys are louder. On the sequence pages the white keys are the steps, unless REC is armed. |
+| SELECT | Picks the channel, 1 to 4. In the EDIT menu it moves through the menu instead. |
+| PRESET | The next or last preset of the channel's engine. On the scene pages it changes genre. |
 | ALGORITHM | The next or last engine, on its first preset. |
 | K1 to K4 | The four values on the current page. |
-| HOME | The home page: LEVEL, PAN, TRANS (transpose) and VOICES (the cap). Press it again on the home page to mute the channel. |
-| EDIT | The engine's pages, then FILTER, then KEY, then round again. |
+| HOME | Back to the decks, from anywhere. On the decks, press it again to mute the channel. |
+| EDIT | Opens the menu. Press it again to go into a part, and again to come back up. |
 | ENV | The amplitude envelope, then the filter envelope. |
 | LFO | The channel's LFO: RATE, DEPTH, SHAPE and the destination. |
-| FX | The channel's effects, in two pages. |
-| SEQ | The step page, then the pattern page. |
-| SEL | The scale lock: SCALE and ROOT. |
-| ARP | The channel's chord mode. |
-| GLO | The scene: TEMPO, LOOP, PRINT and BLE (Bluetooth on or off). |
+| FX | The channel's effects: drive, modulation, delay and reverb, one page each. |
+| SEQ | The notes page, then the pattern page, then the lock page. |
+| SEL | The scale lock: SCALE, ROOT, TRANS and OCT. |
+| ARP | The channel's chord mode: CHORD, VOICES, PAT and STEPS. |
+| GLO | The scene list, then the settings. |
 | PLAY | Starts the loop from the top, or stops it. It lights while the loop runs. |
 | REC | Arms recording. It lights while armed. |
 | OCT− · OCT+ | The octave, from −2 to +2. |
 | SAVE | Saves the scene. It lights while there is something to save. |
 | MASTER | The volume of the whole output. |
 
+### The EDIT menu
+
+| Part | Sections |
+| --- | --- |
+| INSTRUMENT | PRESET (a list of the engine's presets, K1 chooses the engine type), the engine's own pages, FILTER, KEY, AMP ENV, FLT ENV, LFO, the four effects, and OUTPUT (level, pan, transpose and voices). |
+| SEQUENCE | NOTES (the step's note, velocity and gate, and K4 to move the cursor), PATTERN, LOCK and ARP. |
+| SCENE | SCENES, SETTINGS and SCALE. |
+
+The shortcut buttons (ENV, LFO, FX, SEQ, SEL, ARP, GLO) go straight to the same pages as live controls and leave the menu. EDIT brings you back to the place you were at.
+
+![The EDIT menu](img/menu.png "EDIT: what to edit")
+
+![The instrument's sections, here the first page of an FM engine](img/engine.png "The sections of an instrument")
+
+![The preset list](img/presets.png "PRESET: the engine's presets")
+
 ---
 
 ## 6. Sounds
 
-Each channel has one of five engines, and each engine has pages of knobs under **EDIT**. The filter (a state-variable filter with low-pass, band-pass and high-pass), the two envelopes and the LFO are the same on every engine.
+Each channel has one of seven engines, and each engine has pages of knobs in the INSTRUMENT part of **EDIT**. The filter (a state-variable filter with low-pass, band-pass and high-pass), the two envelopes and the LFO are the same on every engine.
 
 | Engine | What it is | Its knobs |
 | --- | --- | --- |
 | SUB | Subtractive: two oscillators and a sub, then the filter. | WAVE1, WAVE2, DETUNE, MIX, SUB, PW |
-| FM | Four operators, eight algorithms, with feedback. | ALGO, FEEDBK, RATIO1 to 4, LEVEL1 to 4, IDX ENV |
-| WT | Wavetable: eight tables of eight frames, which POS and SCAN move through. | TABLE, POS, SCAN, DETUNE, MIX, OCT2, SUB |
+| FM | Four operators, sixteen algorithms, with feedback. | ALGO, FEEDBK, RATIO1 to 4, LEVEL1 to 4, IDX ENV |
+| WT | Wavetable: sixteen tables of eight frames, which POS and SCAN move through. | TABLE, POS, SCAN, DETUNE, MIX, OCT2, SUB |
 | ADD | Additive: sixteen harmonics. | H1 to H16, BRIGHT, SPREAD |
 | WS | Wave-shaping: sine, triangle and saw into a shaper. | SINE, TRI, SAW, DETUNE, SHAPE, DRIVE, BIAS, WET, ENV AMT |
 
-There are 26 presets: eight subtractive (PAD, SUB BASS, PLUCK, LEAD, KEYS, STRINGS, WOBBLE, ACID), five FM (EPIANO, FM BASS, BELL, FM PAD, FM GLASS), five wavetable (VOWEL PAD, WT GLASS, TINE, BUZZ BASS, CHOIR), four additive (ORGAN, CHOIR AH, GLASS BELLS, SOFT BRASS) and four wave-shaping (WARM FOLD, GRIT BASS, BUZZ LEAD, SINE TRI).
+Two more engines are made for the low end and for drums:
+
+| Engine | What it is | Its knobs |
+| --- | --- | --- |
+| BASS | A sub sine under a shaped oscillator, with a pitch punch at the start and a growl. | SUB, WAVE, PW, DETUNE, MIX, BITE, GROWL, PUNCH, PDECAY |
+| DRUMS | 808 and 909 style drums made from noise and tuned oscillators. | KIT, SOUND, MAP, TUNE, DECAY, TONE, SNAP, DRIVE |
+
+With MAP on KEYS each key is a different drum (C kick, C♯ rim, D snare, D♯ clap, E tom, F hat, G♯ open hat), so one channel plays a whole kit. With MAP on SINGLE the channel plays the SOUND you choose, tuned by the key. A step holds one note, so a drum channel plays one drum on each step.
+
+There are 60 presets across the seven engines, including basses (DEEP SUB, MOOG BASS, REESE, GROWL BASS and more), drums (808 and 909 kicks, snares, claps, hats, toms, a rim shot, a cowbell, and a kit of each), extra FM sounds (CLAV, BRASS, MARIMBA, STAB, ORGAN) and extra wavetable sounds (SQUARE PAD, FM TONE, STRING PLUCK, RESO SWEEP, METAL HIT, DIGITAL LEAD, GROWL LEAD, MORPH PAD). FM has sixteen algorithms and the wavetable engine sixteen tables.
 
 ![An FM electric piano on channel 2, on the first page of its knobs](img/engine.png "An engine's page")
 
@@ -128,13 +153,23 @@ There are 26 presets: eight subtractive (PAD, SUB BASS, PLUCK, LEAD, KEYS, STRIN
 
 ## 7. Patterns, scales and chords
 
-Each channel holds four patterns, A to D, of up to 32 steps. One of them plays at a time, and you pick it. There is no chaining and no song: a scene is one loop.
+Each channel holds four patterns, A to D, of up to 32 steps. One of them plays at a time, and you pick it. There is no chaining and no song: a scene is one loop. A **sequence** is the notes of one channel's pattern; the **scene** is the four instruments with all their effects.
 
-On the **step page** (SEQ), K1 picks the step, K2 its note (a dash is a rest), K3 its velocity, and K4 its gate length in quarters of a step.
+On the **notes page** (SEQ), the white keys along the bottom are the steps 1 to 16, and each key is lit where its step has a note. The playhead flips its key as the loop runs.
 
-On the **pattern page** (SEQ again), K1 chooses a **parameter lock** for the step, and K2 sets its value. A locked parameter takes that value for the length of the step, then the patch's own value comes back. K3 picks the pattern A to D, and K4 sets how many steps it has, from 1 to 32.
+- **Tap** a step key to select it. An empty step gets a note (the last one you used). A step that already has a note is selected and left as it is; tap it again to clear it.
+- **Hold** a step key and play any key: that is the step's note.
+- With **REC** armed the white keys play and record as normal.
 
-![The pattern page: a parameter lock on the step](img/pattern.png "The pattern page")
+K1 sets the selected step's note, K2 its velocity, K3 its gate in quarters of a step, and K4 moves the cursor.
+
+The **pattern page** (SEQ again) shows all four channels' patterns. K1 picks the pattern A to D, K2 sets its length from 1 to 32, K3 chooses the page of steps (17 to 32), and K4 clears the pattern (up) or copies the one before it over it (down). Each asks twice: the first turn shows what it is about to do, and a second turn within three seconds does it.
+
+The **lock page** (SEQ a third time) gives a step a **parameter lock**: K1 chooses the parameter and K2 its value. The locked parameter takes that value for the length of the step, then the patch's own value comes back. K3 and K4 are the pattern and its length.
+
+![The pattern page](img/sequencer.png "The pattern page")
+
+![A parameter lock on the step](img/lock.png "The lock page")
 
 The **scale lock** (SEL) pulls every note you play or record into the scale and root you choose: major, minor, dorian, pentatonic major, pentatonic minor or blues. With the scale off, every note plays as it is.
 
@@ -148,18 +183,24 @@ The loop is 1, 2 or 4 bars of 16 steps, counted in whole samples, so it is the s
 
 ## 8. Effects
 
-Every channel has the same chain, in this order: drive, tone, a delay and a reverb. Press **FX** for the first page and again for the second. A mix of 0 is off, and the defaults leave the sound untouched.
+Every channel has the same chain, in this order: drive, modulation, delay and reverb. **FX** opens the first page and steps through the four. Each effect has its own page and a type. A mix of 0 is off, and the defaults leave the sound untouched.
 
 | Page | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| 1 | DRIVE | TONE | D TIME | D MIX |
-| 2 | D FB | R MIX | R SIZE | R DAMP |
+| DRIVE | TYPE (soft, hard, fold, crush) | DRIVE | TONE | MIX |
+| MOD | TYPE (off, chorus, flanger, phaser, tremolo) | RATE | DEPTH | MIX |
+| DELAY | TIME (1/16T, 1/16, 1/8T, dotted 1/16, 1/8, dotted 1/8, 1/4) | FEEDBK | TONE | MIX |
+| REVERB | TYPE (room, hall, plate, space) | SIZE | DAMP | MIX |
 
-DRIVE is a soft clip that stays level as you turn it up. TONE is a low-pass filter on the channel. The delay is **tempo-synced**: D TIME chooses a sixteenth, a dotted sixteenth or an eighth of the scene's tempo, and D FB is its feedback. A time too long for the delay's memory plays the next shorter note value instead. The reverb is a small stereo reverb: R SIZE is its length and R DAMP how fast it loses brightness.
+The delay is **tempo-synced**, with triplet and dotted times. The effects keep their sound at the end of the loop, so a tail rings on over the start of the next pass. See the next section.
 
-![The first effects page](img/effects.png "FX: drive, tone and the delay")
+![The drive page](img/fx-drive.png "FX: drive")
 
-The effects keep their sound at the end of the loop, so a tail rings on over the start of the next pass. See the next section.
+![The modulation page](img/fx-mod.png "FX: chorus, flanger, phaser and tremolo")
+
+![The delay page](img/fx-delay.png "FX: delay")
+
+![The reverb page](img/fx-reverb.png "FX: reverb")
 
 ---
 
@@ -185,9 +226,15 @@ To record, select the MPC's input as the FM-1's USB audio, press PLAY, wait for 
 
 ## 10. Saving
 
-Press **SAVE** to keep the whole scene: every channel's engine, patch, effects, level, pan, mute, transpose and voice cap, the patterns, the tempo, the loop length, the scale, the chords, the print mode, the octave and whether Bluetooth is on. It all comes back when the FM-1 starts. SAVE stays lit while there are changes to save.
+There are **19 factory scenes**, grouped by genre, and **16 places of your own**. On the scene page (GLO), **K1** moves through them all, with your own places last, **PRESET** jumps to the next genre, **K2** chooses the place to save to, **K3** sets the tempo and **K4** the loop length.
 
-There is one scene. It has no slots yet.
+**SAVE** keeps the whole scene in the place chosen by SAVE TO: every channel's engine, patch, effects, level, pan, mute, transpose and voice cap, the patterns, the tempo, the loop length, the scale, the chords, the print mode, the octave and whether Bluetooth is on. SAVE stays lit while there are changes to save. An empty place is a blank scene with four starting instruments, ready for notes.
+
+If you move to another scene with changes unsaved, the first turn warns you (UNSAVED, TURN AGAIN) and a second turn within three seconds goes. The factory scenes are never overwritten: edit one, then save it into a place of your own.
+
+The FM-1 starts with the scene you last used.
+
+![The scene list](img/scenes.png "GLO: the scenes")
 
 ---
 
