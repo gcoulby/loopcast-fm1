@@ -49,14 +49,14 @@ expect page 6
 expect menu 0
 tap EDIT
 wait 30
-expect page 16
+expect page 18
 expect p17 1
 turn K1 1
 wait 30
 expect p17 2
 tap EDIT
 wait 30
-expect page 17
+expect page 19
 tap EDIT
 wait 30
 expect page 1
@@ -358,17 +358,38 @@ wait 30
 expect used 33
 expect slot 17
 expect dirty 0
-# effects: two pages of knobs; the settings are kept per channel
+# effects: a page for each of drive, modulation, delay and reverb; the settings are kept per channel
 tap FX
 wait 30
 expect page 14
-expect fx3 0
-turn K4 3
+expect fx1 0
+turn K2 3
 wait 30
-expect fx3 6
+expect fx1 6
+turn K1 1
+wait 30
+expect fx0 1
 tap FX
 wait 30
 expect page 15
-turn K2 5
+turn K1 2
 wait 30
-expect fx5 10
+expect fx4 2
+tap FX
+wait 30
+expect page 16
+turn K1 2
+wait 30
+expect fx8 6
+tap FX
+wait 30
+expect page 17
+turn K4 5
+wait 30
+expect fx15 10
+turn K1 1
+wait 30
+expect fx12 2
+tap FX
+wait 30
+expect page 14

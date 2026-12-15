@@ -536,11 +536,11 @@ static void select_channel(int c)
 /* the pages of four knobs: a page button opens them, pressing it again steps through its pages. EDIT opens a menu of
  * what to edit; HOME goes back to the decks */
 enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_MENU, PG_SEQV, PG_STEP, PG_LOCK, PG_SCENES, PG_GLO,
-       PG_SCALE, PG_CHORD, PG_FX1, PG_FX2, PG_ENG0, NPG = PG_ENG0 + 5 };
+       PG_SCALE, PG_CHORD, PG_FXD, PG_FXM, PG_FXL, PG_FXR, PG_ENG0, NPG = PG_ENG0 + 5 };
 #define NOP 255u
 #define NMENU 5
 static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO", "EDIT", "SEQUENCE", "STEP",
-                                           "LOCK", "SCENES", "SETTINGS", "SCALE", "CHORD", "EFFECTS", "EFFECTS 2",
+                                           "LOCK", "SCENES", "SETTINGS", "SCALE", "CHORD", "DRIVE", "MOD", "DELAY", "REVERB",
                                            "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
 static int is_seq_page(int p) { return p >= PG_SEQV && p <= PG_LOCK; }
 static int is_custom(int p) { return p >= PG_MENU && p < PG_ENG0; }
@@ -592,7 +592,8 @@ static const char *const PRINT_NAME[6] = {"OFF", "MIX", "STEM 1", "STEM 2", "STE
 static const char *const BARS_NAME[3] = {"1 BAR", "2 BARS", "4 BARS"};
 static const char *const ROOT_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 static const char *const MENU_NAME[NMENU] = {"INSTRUMENT", "SEQUENCE", "SCENE", "EFFECTS", "KEYS"};
-static const uint8_t MENU_FIRST[NMENU] = {PG_ENG0, PG_SEQV, PG_SCENES, PG_FX1, PG_SCALE};
+static const uint8_t MENU_FIRST[NMENU] = {PG_ENG0, PG_SEQV, PG_SCENES, PG_FXD, PG_SCALE};
+static int is_fx_page(int p) { return p >= PG_FXD && p <= PG_FXR; }
 
 static seq_pat *cur_pat(int c) { return &seq.song.trk[c].pat[seq.song.trk[c].cur]; }
 static int bars_index(void) { return seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2; }
@@ -805,8 +806,8 @@ static void seq_knob(int k, int32_t e)   /* the pages that are not a patch: the 
         }
         return;
     }
-    if (ui.page == PG_FX1 || ui.page == PG_FX2) {
-        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
+    if (is_fx_page(ui.page)) {
+        int id = (ui.page - PG_FXD) * 4 + k;
         const fx_def *d = &FX_PARAMS[id];
         int32_t v = clamp((int32_t)set.fx[c][id] + (d->max > 10 ? 2 : 1) * e, 0, d->max);
         if (v == set.fx[c][id])
@@ -969,8 +970,8 @@ static void knob_card(int k, char *label, char *value, int32_t *fill)   /* what 
         } else {
             home_card(k - 1, label, value, fill);
         }
-    } else if (ui.page == PG_FX1 || ui.page == PG_FX2) {
-        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
+    } else if (is_fx_page(ui.page)) {
+        int id = (ui.page - PG_FXD) * 4 + k;
         const fx_def *d = &FX_PARAMS[id];
         label[0] = 0;
         text_cat(label, d->name);
@@ -1132,7 +1133,9 @@ static int next_page(int p)              /* the page EDIT goes to from here: on 
     case PG_STEP: return PG_LOCK;
     case PG_SCENES: return PG_GLO;
     case PG_SCALE: return PG_CHORD;
-    case PG_FX1: return PG_FX2;
+    case PG_FXD: return PG_FXM;
+    case PG_FXM: return PG_FXL;
+    case PG_FXL: return PG_FXR;
     default: return PG_MENU;
     }
 }
@@ -1371,7 +1374,7 @@ static void input(void)
         else if (k == B_LFO)
             page_show(PG_LFO);
         else if (k == B_FX)
-            page_show(ui.page == PG_FX1 ? PG_FX2 : PG_FX1);
+            page_show(is_fx_page(ui.page) && ui.page != PG_FXR ? ui.page + 1 : PG_FXD);
         else if (k == B_SEQ)
             page_show(is_seq_page(ui.page) ? next_page(ui.page) == PG_MENU ? PG_SEQV : next_page(ui.page) : PG_SEQV);
         else if (k == B_GLO)
@@ -1701,7 +1704,7 @@ static void draw_scenes(void)
 static void draw_menu(void)
 {
     static const char *const HINT[NMENU] = {"ENGINE FILTER ENVELOPES LFO", "PATTERNS STEPS NOTES LOCKS",
-                                            "SCENES LOAD SAVE TEMPO PRINT", "DRIVE TONE DELAY REVERB", "SCALE ROOT CHORD"};
+                                            "SCENES LOAD SAVE TEMPO PRINT", "DRIVE MOD DELAY REVERB", "SCALE ROOT CHORD"};
     int r, band;
     for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
     cv_begin(240, 78, BG);

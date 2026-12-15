@@ -8,6 +8,7 @@
  * says why. */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "factory.h"
@@ -556,13 +557,32 @@ static float rms_of(const float *x, int n)
     return sqrtf(a / (float)n);
 }
 
+/* a block of a tone, then silence, through the effects: the loudest sample and whether every sample was sound */
+static void fx_run(lc_fx *fx, const uint8_t *p, int blocks, float *l_out, float *r_out, int *finite)
+{
+    static float in[BLOCK], l[BLOCK], r[BLOCK];
+    int b, i;
+    *finite = 1;
+    for (b = 0; b < blocks; b++) {
+        for (i = 0; i < (int)BLOCK; i++)
+            in[i] = b < 4 ? 0.5f * sinf((float)(b * (int)BLOCK + i) * 0.2f) : 0.0f;
+        fx_process(fx, p, 7875, in, l, r, BLOCK);
+        *finite &= all_finite(l, BLOCK) && all_finite(r, BLOCK);
+        for (i = 0; i < (int)BLOCK; i++) {
+            l_out[b * (int)BLOCK + i] = l[i];
+            r_out[b * (int)BLOCK + i] = r[i];
+        }
+    }
+}
+
 static void test_fx(void)
 {
     static lc_fx fx;
     static float in[BLOCK], l[BLOCK], r[BLOCK], tail[44100 * 2], tail_r[44100 * 2];
     uint8_t p[FX_NP];
-    int i, b, echo1 = -1, echo2 = -1;
-    float e1 = 0.0f, e2 = 0.0f, early = 0.0f;
+    int i, b, finite, ok;
+    float early = 0.0f, e1 = 0.0f, e2 = 0.0f;
+    int at1 = -1, at2 = -1;
     fx_clear(&fx);
     fx_defaults(p);
     for (i = 0; i < (int)BLOCK; i++)
@@ -573,58 +593,85 @@ static void test_fx(void)
             break;
     check(i == (int)BLOCK, "fx: the defaults are a bypass");
     fx_clear(&fx);                                       /* the delay: an impulse, its echoes at the note value */
-    p[FX_DMIX] = 100;
-    p[FX_DFB] = 50;
-    p[FX_DTIME] = 0;
+    p[FX_L_MIX] = 100;
+    p[FX_L_FB] = 50;
+    p[FX_L_TIME] = 1;
+    p[FX_L_TONE] = 100;
     for (b = 0; b < 140; b++) {
         for (i = 0; i < (int)BLOCK; i++)
             in[i] = b == 0 && i == 0 ? 1.0f : 0.0f;
         fx_process(&fx, p, 7875, in, l, r, BLOCK);
         for (i = 0; i < (int)BLOCK; i++) {
             int at = b * (int)BLOCK + i;
-            if (at > 0 && at < 7875 - 2 && fabsf(l[i]) > 1e-3f)
-                early = fabsf(l[i]);
-            if (at == 7875)
-                e1 = l[i], echo1 = at;
-            if (at == 2 * 7875)
-                e2 = l[i], echo2 = at;
+            float a = fabsf(l[i]);
+            if (at > 8 && at < 7875 - 8 && a > 1e-3f)
+                early = a;
+            if (at > 7875 - 8 && at < 7875 + 8 && a > e1)
+                e1 = a, at1 = at;
+            if (at > 15750 - 8 && at < 15750 + 8 && a > e2)
+                e2 = a, at2 = at;
         }
     }
-    check(early == 0.0f && echo1 == 7875 && echo2 == 15750, "fx: the delay is silent until its time");
-    check(fabsf(e1 - 1.0f) < 2e-3f && fabsf(e2 - 0.425f) < 2e-3f, "fx: the echoes follow the feedback");
-    check(fabsf(rms_of(l, BLOCK)) < 1e-3f, "fx: the echoes die away");
-    p[FX_DMIX] = 0;                                      /* switched off, the line is empty */
+    check(early == 0.0f, "fx: the delay is silent until its time");
+    check(e1 > 0.15f && abs(at1 - 7875) <= 4 && abs(at2 - 15750) <= 4, "fx: the echo lands on the note value");
+    check(e2 > 0.2f * e1 && e2 < 0.8f * e1, "fx: the echoes follow the feedback");
+    check(rms_of(l, BLOCK) < 1e-3f, "fx: the echoes die away");
+    p[FX_L_MIX] = 0;                                     /* switched off, the line is empty */
     for (i = 0; i < (int)BLOCK; i++)
         in[i] = 0.0f;
     fx_process(&fx, p, 7875, in, l, r, BLOCK);
     check(rms_of(l, BLOCK) == 0.0f, "fx: a delay switched off leaves nothing behind");
-    fx_clear(&fx);                                       /* the reverb: a burst, then a tail that decays */
-    p[FX_RMIX] = 50;
-    p[FX_RSIZE] = 80;
-    for (b = 0; b < 2 * 44100 / (int)BLOCK; b++) {
-        for (i = 0; i < (int)BLOCK; i++)
-            in[i] = b < 4 ? 0.4f * sinf((float)(b * (int)BLOCK + i) * 0.3f) : 0.0f;
-        fx_process(&fx, p, 7875, in, l, r, BLOCK);
-        for (i = 0; i < (int)BLOCK; i++) {
-            tail[b * (int)BLOCK + i] = l[i];
-            tail_r[b * (int)BLOCK + i] = r[i];
+    for (b = 0; b < FXL_N; b++) {                        /* every note value fits, or is halved to fit */
+        fx_clear(&fx);
+        fx_defaults(p);
+        p[FX_L_MIX] = 80;
+        p[FX_L_TIME] = (uint8_t)b;
+        fx_run(&fx, p, 40, tail, tail_r, &finite);
+        check(finite, "fx: every delay time is finite");
+    }
+    fx_defaults(p);                                      /* the reverbs: a burst, then a tail that decays */
+    for (b = 0; b < FXR_N; b++) {
+        fx_clear(&fx);
+        p[FX_R_TYPE] = (uint8_t)b;
+        p[FX_R_MIX] = 50;
+        p[FX_R_SIZE] = 80;
+        fx_run(&fx, p, 2 * 44100 / (int)BLOCK, tail, tail_r, &finite);
+        ok = finite && rms_of(tail + 4096, 4096) > 1e-3f && rms_of(tail, 8192) < 0.5f;
+        check(ok, "fx: each reverb rings on after the input stops, within bounds");
+        if (b == FXR_HALL) {
+            check(rms_of(tail + 22050, 4096) > rms_of(tail + 80000, 4096), "fx: the tail decays");
+            for (i = 8192; i < 20000; i++)
+                if (tail[i] != tail_r[i])
+                    break;
+            check(i < 20000, "fx: the reverb is stereo");
         }
     }
-    check(all_finite(tail, 44100 * 2) && all_finite(tail_r, 44100 * 2), "fx: the reverb stays finite");
-    check(rms_of(tail + 22050, 4096) > 1e-3f, "fx: the reverb tail rings on after the input stops");
-    check(rms_of(tail + 22050, 4096) > rms_of(tail + 80000, 4096), "fx: the tail decays");
-    check(rms_of(tail, 8192) < 0.5f, "fx: the reverb is not louder than the sound");
-    for (i = 8192; i < 20000; i++)
-        if (tail[i] != tail_r[i])
-            break;
-    check(i < 20000, "fx: the reverb is stereo");
-    p[FX_DRIVE] = 100;                                   /* drive: bounded, and quieter than raw gain */
-    p[FX_TONE] = 30;
-    p[FX_RMIX] = 0;
-    for (i = 0; i < (int)BLOCK; i++)
-        in[i] = 2.0f * sinf((float)i * 0.1f);
-    fx_process(&fx, p, 7875, in, l, r, BLOCK);
-    check(all_finite(l, BLOCK) && rms_of(l, BLOCK) < 1.0f && rms_of(l, BLOCK) > 0.01f, "fx: drive and tone are bounded");
+    fx_defaults(p);                                      /* drive: every type bounded, and each changes the sound */
+    for (b = 0; b < FXD_N; b++) {
+        fx_clear(&fx);
+        p[FX_D_TYPE] = (uint8_t)b;
+        p[FX_D_AMT] = 100;
+        for (i = 0; i < (int)BLOCK; i++)
+            in[i] = 2.0f * sinf((float)i * 0.1f);
+        fx_process(&fx, p, 7875, in, l, r, BLOCK);
+        ok = all_finite(l, BLOCK) && rms_of(l, BLOCK) < 1.5f && rms_of(l, BLOCK) > 0.01f;
+        for (i = 0; i < (int)BLOCK; i++)
+            if (l[i] != in[i])
+                break;
+        check(ok && i < (int)BLOCK, "fx: each drive type is bounded and changes the sound");
+    }
+    fx_defaults(p);                                      /* modulation: every type finite, audible, and different from dry */
+    for (b = FXM_CHORUS; b < FXM_N; b++) {
+        fx_clear(&fx);
+        p[FX_M_TYPE] = (uint8_t)b;
+        p[FX_M_DEPTH] = 80;
+        p[FX_M_MIX] = 100;
+        fx_run(&fx, p, 60, tail, tail_r, &finite);
+        for (i = 0; i < 4 * (int)BLOCK; i++)
+            if (fabsf(tail[i] - 0.5f * sinf((float)i * 0.2f)) > 1e-3f)
+                break;
+        check(finite && i < 4 * (int)BLOCK && rms_of(tail, 1024) < 2.0f, "fx: each modulation type is finite and changes the sound");
+    }
 }
 
 static void test_fx_scene(void)
@@ -639,21 +686,21 @@ static void test_fx_scene(void)
     run(&sc, one, 2, 1.0f, &a);
     tail_dry = rms_of(a.last, BLOCK);
     scene_setup(&sc);
-    lc_fx_set(&sc, 0, FX_RMIX, 60);
-    lc_fx_set(&sc, 0, FX_RSIZE, 90);
-    lc_fx_set(&sc, 0, FX_DMIX, 40);
+    lc_fx_set(&sc, 0, FX_R_MIX, 60);
+    lc_fx_set(&sc, 0, FX_R_SIZE, 90);
+    lc_fx_set(&sc, 0, FX_L_MIX, 40);
     run(&sc, one, 2, 1.0f, &a);
     tail_wet = rms_of(a.last, BLOCK);
     check(!a.bad && tail_wet > tail_dry * 4.0f + 1e-4f, "fx scene: the tail carries on after the note ends");
     scene_setup(&sc);                                    /* a stem with effects is the channel as it sounds in the mix */
     for (c = 0; c < LC_CHANNELS; c++)
-        lc_fx_set(&sc, c, FX_RMIX, 30), lc_fx_set(&sc, c, FX_DMIX, 30);
+        lc_fx_set(&sc, c, FX_R_MIX, 30), lc_fx_set(&sc, c, FX_L_MIX, 30);
     for (c = 1; c < LC_CHANNELS; c++)
         sc.ch[c].mute = 1;
     run(&sc, band, (int)(sizeof band / sizeof band[0]), 1.0f, &a);
     scene_setup(&sc);
     for (c = 0; c < LC_CHANNELS; c++)
-        lc_fx_set(&sc, c, FX_RMIX, 30), lc_fx_set(&sc, c, FX_DMIX, 30);
+        lc_fx_set(&sc, c, FX_R_MIX, 30), lc_fx_set(&sc, c, FX_L_MIX, 30);
     lc_stem_set(&sc, 0);
     run(&sc, band, (int)(sizeof band / sizeof band[0]), 1.0f, &b);
     check(a.hash == b.hash, "fx scene: a stem with effects is bit-identical to the channel in the mix");

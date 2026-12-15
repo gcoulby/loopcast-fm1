@@ -20,7 +20,7 @@ expect page 6
 shot menu.png
 tap EDIT
 wait 1000
-expect page 16
+expect page 18
 shot engine.png
 tap EDIT
 tap EDIT
@@ -81,19 +81,31 @@ turn K1 1
 wait 300
 expect page 13
 shot chord.png
-# effects
+# effects: each has its own page
 tap FX
-turn K4 12
-turn K2 -3
+turn K1 2
+turn K2 40
 wait 300
 expect page 14
-shot effects.png
+shot fx-drive.png
 tap FX
-turn K2 20
-turn K3 10
+turn K1 1
+turn K3 30
 wait 300
 expect page 15
-shot effects2.png
+shot fx-mod.png
+tap FX
+turn K1 -1
+turn K4 12
+wait 300
+expect page 16
+shot fx-delay.png
+tap FX
+turn K1 1
+turn K4 12
+wait 300
+expect page 17
+shot fx-reverb.png
 # print: the first pass is silent, then the loop is printed
 tap GLO
 wait 300

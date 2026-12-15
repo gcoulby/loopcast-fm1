@@ -26,8 +26,11 @@ def note(s):
     return n + 12 * (int(s[i:]) + 1)
 
 
-def fx(drive=0, tone=100, dtime=2, dmix=0, dfb=40, rmix=0, rsize=60, rdamp=50):
-    return [drive, tone, dtime, dmix, dfb, rmix, rsize, rdamp]
+DELAY_TIME = {0: 1, 1: 3, 2: 4}      # 1/16, dotted 1/16, 1/8 -> the delay's list (1/16T 1/16 1/8T 1/16. 1/8 1/8. 1/4)
+
+
+def fx(drive=0, tone=100, dtime=2, dmix=0, dfb=40, rmix=0, rsize=60, rdamp=50, dtype=0, rtype=1, mod=0, mrate=40, mdepth=50, mmix=50, ltone=70):
+    return [dtype, drive, tone, 100, mod, mrate, mdepth, mmix, DELAY_TIME[dtime], dfb, ltone, dmix, rtype, rsize, rdamp, rmix]
 
 
 def toks(s, vel=90):
