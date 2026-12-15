@@ -213,6 +213,8 @@ static struct {
     uint32_t rec_t;                      /* REC went down (0: not held, or its hold already acted) */
     int32_t turns[NE];                   /* detents since boot, per encoder */
     uint32_t turned_at[NE];              /* when each was last turned: it shows lit for a moment */
+    float meter[LC_CHANNELS];            /* each channel's level as shown: rises at once, falls away */
+    uint32_t scope_at;                   /* when the rings were last drawn */
     uint32_t peak_at;                    /* when the load peaks were last read */
     uint32_t peak_total, peak_c0, peak_c1;   /* the peaks over the last second, tenths of a per cent */
     uint8_t redraw;
@@ -510,41 +512,107 @@ static void load_text(const load_t *l, uint32_t peak, char *t)   /* "average/pea
     text_cat(t, n);
 }
 
-static void strip(int c)                 /* one channel: number, core, level, pan, mute, voices */
+/* The look: a deep indigo ground, a colour for each channel, and four concentric loop rings that breathe with what
+ * each channel is playing. The dot at the top of a ring is where its loop will begin. */
+#define BG RGB(10, 8, 22)
+#define CARD_BG RGB(28, 24, 52)
+
+static uint16_t shade(uint16_t c, uint32_t k)    /* c at k / 16 of its brightness */
 {
-    int32_t y = c * 32, w;
-    int sel = c == set.sel, mute = set.mute[c];
-    char t[12];
-    cv_rect(0, y, 240, 30, sel ? C_LINE : C_BLACK);
-    cv_rect(0, y, 5, 30, mute ? C_DIM : CH_COL[c]);
-    t[0] = (char)('1' + c);
+    uint32_t r = (uint32_t)(c >> 11) & 31u, g = (uint32_t)(c >> 5) & 63u, b = (uint32_t)c & 31u;
+    return (uint16_t)(((r * k / 16u) << 11) | ((g * k / 16u) << 5) | (b * k / 16u));
+}
+
+static void ring(int32_t cx, int32_t cy, float rad, float half, uint16_t col)   /* an annulus, row by row */
+{
+    float ro = rad + half, ri = rad - half;
+    int32_t y;
+    for (y = (int32_t)(cy - ro); y <= (int32_t)(cy + ro) + 1; y++) {
+        float dy = (float)(y - cy), o2 = ro * ro - dy * dy, i2 = ri * ri - dy * dy;
+        int32_t xo, xi;
+        if (o2 <= 0.0f)
+            continue;
+        xo = (int32_t)fm_sqrtf(o2);
+        if (i2 <= 0.0f) {
+            cv_rect(cx - xo, y, 2 * xo + 1, 1, col);
+            continue;
+        }
+        xi = (int32_t)fm_sqrtf(i2);
+        cv_rect(cx - xo, y, xo - xi + 1, 1, col);
+        cv_rect(cx + xi, y, xo - xi + 1, 1, col);
+    }
+}
+
+static void draw_scope(void)             /* the rings, 152 x 152 */
+{
+    static const float R[LC_CHANNELS] = {69.0f, 55.0f, 41.0f, 27.0f};
+    int c;
+    char t[4];
+    int32_t w;
+    cv_begin(152, 152, BG);
+    for (c = LC_CHANNELS - 1; c >= 0; c--) {
+        float m = ui.meter[c];
+        int mute = set.mute[c], live = lc_voices(&scene, c) > 0;
+        uint16_t col = mute ? shade(CH_COL[c], 3) : shade(CH_COL[c], live ? 9u + (uint32_t)(m * 7.0f) : 5u);
+        ring(76, 76, R[c], 1.5f + (mute ? 0.0f : m * 3.5f), col);
+        if (c == set.sel) {              /* the selected loop: a bright origin and a thin halo */
+            ring(76, 76, R[c] + 6.5f, 0.5f, shade(CH_COL[c], 7));
+            cv_rect(76 - 4, 76 - (int32_t)R[c] - 4, 9, 9, C_WHITE);
+        } else {
+            cv_rect(76 - 2, 76 - (int32_t)R[c] - 2, 5, 5, shade(CH_COL[c], mute ? 4u : 12u));
+        }
+    }
+    t[0] = (char)('1' + set.sel);
     t[1] = 0;
-    cv_text(12, y + 3, &FONT_B, t, sel ? C_WHITE : C_GRAY);
-    cv_text(12, y + 19, &FONT_XS, lc_core_of(c) ? "C1" : "C0", C_DIM);
-    cv_rect(38, y + 6, 100, 7, C_BLACK);
-    w = set.level[c];
-    if (w)
-        cv_rect(38, y + 6, w, 7, mute ? C_DIM : CH_COL[c]);
-    cv_rect(38, y + 19, 100, 4, C_BLACK);
-    cv_rect(38 + (int32_t)set.pan[c] - 2, y + 17, 4, 8, mute ? C_DIM : C_WHITE);
-    if (mute)
-        cv_text(150, y + 8, &FONT_XS, "MUTE", C_HI);
-    int_text(lc_voices(&scene, c), t + 2);
-    t[0] = 'V';
-    t[1] = ' ';
-    cv_text(206, y + 8, &FONT_XS, t, lc_voices(&scene, c) ? C_HI : C_DIM);
+    w = text_w(&FONT_L, t);
+    cv_text(76 - w / 2, 76 - 16, &FONT_L, t, set.mute[set.sel] ? C_DIM : CH_COL[set.sel]);
+    cv_blit(4, 34);
+}
+
+static void draw_side(void)              /* the channel list with polyphony pips, and each core's load */
+{
+    int c;
+    int32_t i;
+    char t[12];
+    cv_begin(78, 152, BG);
+    for (c = 0; c < LC_CHANNELS; c++) {
+        int32_t y = c * 23;
+        int sel = c == set.sel, mute = set.mute[c], v = lc_voices(&scene, c);
+        cv_rect(0, y, 78, 21, sel ? CARD_BG : BG);
+        cv_rect(0, y, 3, 21, mute ? C_DIM : CH_COL[c]);
+        t[0] = (char)('1' + c);
+        t[1] = 0;
+        cv_text(9, y + 2, &FONT_B, t, sel ? C_WHITE : C_GRAY);
+        cv_text(26, y + 0, &FONT_XS, lc_core_of(c) ? "C1" : "C0", C_DIM);
+        if (mute)
+            cv_text(44, y + 0, &FONT_XS, "MUTE", C_HI);
+        for (i = 0; i < SYN_VOICES; i++)
+            cv_rect(26 + i * 6, y + 15, 4, 4, i < v ? (mute ? C_DIM : CH_COL[c]) : (sel ? C_LINE : CARD_BG));
+    }
+    for (c = 0; c < 2; c++) {            /* the cores' load: average, then the peak of the last second */
+        const load_t *l = c ? &load_c1 : &load_c0;
+        uint32_t pk = c ? ui.peak_c1 : ui.peak_c0, pct = (l->avg_q8 >> 8) / 10u;
+        int32_t y = 98 + c * 28;
+        cv_text(2, y, &FONT_XS, c ? "CORE 1" : "CORE 0", C_GRAY);
+        load_text(l, pk, t);
+        cv_text(76 - text_w(&FONT_XS, t), y, &FONT_XS, t, pk > 800u ? C_HI : C_WHITE);
+        cv_rect(2, y + 14, 74, 4, CARD_BG);
+        cv_rect(2, y + 14, (int32_t)(pct > 100u ? 100u : pct) * 74 / 100, 4, pk > 800u ? C_HI : C_AMB);
+    }
+    cv_blit(158, 34);
 }
 
 static void card(int k, const char *label, const char *value, int32_t fill)   /* a knob's label, value and bar */
 {
     int32_t x = 4 + k * 58;
     int lit = ui.turned_at[EN_K1 + k] && plat_ms() - ui.turned_at[EN_K1 + k] < 300u;
-    cv_rect(x, 0, 56, 54, C_LINE);
-    cv_text(x + 4, 3, &FONT_XS, label, lit ? C_HI : C_GRAY);
-    cv_text(x + 4, 17, &FONT_B, value, C_WHITE);
-    cv_rect(x + 4, 44, 48, 4, C_BLACK);
+    cv_rect(x, 0, 56, 50, CARD_BG);
+    cv_rect(x, 0, 56, 2, lit ? C_WHITE : CH_COL[set.sel]);
+    cv_text(x + 5, 5, &FONT_XS, label, lit ? C_WHITE : C_GRAY);
+    cv_text(x + 5, 16, &FONT_M, value, C_WHITE);
+    cv_rect(x + 5, 42, 46, 3, BG);
     if (fill > 0)
-        cv_rect(x + 4, 44, fill, 4, CH_COL[set.sel]);
+        cv_rect(x + 5, 42, fill, 3, CH_COL[set.sel]);
 }
 
 static void draw(void)
@@ -552,50 +620,43 @@ static void draw(void)
     char t[24], v[12];
     int32_t x;
     int c = set.sel;
-    uint32_t now = plat_ms();
-    /* the header: the name, the cores and the load, or a message for a moment */
-    cv_begin(240, 32, C_BLACK);
+    uint32_t now = plat_ms(), i;
+    /* the header: the name in the four channel colours, the cores and the load, or a message for a moment */
+    cv_begin(240, 32, BG);
     if (now < ui.msg_until) {
         x = cv_text(10, 6, &FONT_B, ui.msg[0], C_WHITE);
         cv_text(x + 8, 6, &FONT_B, ui.msg[1], C_HI);
     } else {
-        x = cv_text(10, 6, &FONT_B, APP_NAME, C_WHITE);
-        cv_text(x + 8, 10, &FONT_XS, two_cores ? "2 CORES" : "1 CORE", two_cores ? C_GRAY : C_HI);
-        if (FM1B_BLE)
-            cv_text(x + 66, 10, &FONT_XS, "BLE", plat_ble_connected() ? C_HI : C_DIM);
+        x = 10;
+        for (i = 0; APP_NAME[i]; i++) {
+            char g[2] = {APP_NAME[i], 0};
+            x = cv_text(x, 6, &FONT_B, g, CH_COL[i * LC_CHANNELS / 8u]);
+        }
+        cv_text(x + 8, 10, &FONT_XS, two_cores ? "2 CORES" : "1 CORE", two_cores ? C_DIM : C_HI);
         load_text(&load_total, ui.peak_total, t);
-        x = 230 - text_w(&FONT_B, t);
+        x = 232 - text_w(&FONT_B, t);
         cv_text(x, 6, &FONT_B, t, ui.peak_total > 800u ? C_HI : C_WHITE);
-        cv_text(x - 16, 10, &FONT_XS, "L", C_GRAY);
+        cv_text(x - 14, 10, &FONT_XS, "L", C_GRAY);
     }
+    cv_rect(4, 28, 232, 1, C_LINE);
     cv_blit(0, 0);
-    cv_begin(240, 128, C_BLACK);             /* the four channels */
-    for (x = 0; x < LC_CHANNELS; x++)
-        strip((int)x);
-    cv_blit(0, 34);
-    cv_begin(240, 18, C_BLACK);              /* each core's load, average / peak, per cent of a block */
-    cv_text(6, 3, &FONT_XS, "CORE 0", C_GRAY);
-    load_text(&load_c0, ui.peak_c0, t);
-    cv_text(44, 3, &FONT_XS, t, ui.peak_c0 > 800u ? C_HI : C_WHITE);
-    cv_text(126, 3, &FONT_XS, "CORE 1", C_GRAY);
-    load_text(&load_c1, ui.peak_c1, t);
-    cv_text(164, 3, &FONT_XS, t, ui.peak_c1 > 800u ? C_HI : C_WHITE);
-    cv_blit(0, 164);
-    cv_begin(240, 56, C_BLACK);              /* K1 to K4: the selected channel */
+    draw_scope();
+    draw_side();
+    cv_begin(240, 52, BG);                   /* K1 to K4: the selected channel */
     int_text(set.level[c], v);
-    card(0, "LEVEL", v, set.level[c] * 48 / 100);
+    card(0, "LEVEL", v, set.level[c] * 46 / 100);
     pan_text(set.pan[c], v);
-    card(1, "PAN", v, (int32_t)set.pan[c] * 48 / 100);
+    card(1, "PAN", v, (int32_t)set.pan[c] * 46 / 100);
     trans_text(set.trans[c], v);
-    card(2, "TRANS", v, ((int32_t)set.trans[c] + 24) * 48 / 48);
+    card(2, "TRANS", v, ((int32_t)set.trans[c] + 24) * 46 / 48);
     card(3, "K4", "-", 0);
-    cv_blit(0, 184);
+    cv_blit(0, 188);
 }
 
 void app_ui_init(void)
 {
     touch_on(1);                             /* velocity and pressure: the keys' readings on */
-    lcd_fill(0, 0, 240, 240, C_BLACK);
+    lcd_fill(0, 0, 240, 240, BG);
     ui.redraw = 1;
 }
 
@@ -645,9 +706,24 @@ void app_frame(void)
             ui.redraw = 1;
         }
     }
-    if (ui.redraw) {
-        ui.redraw = 0;
-        draw();
+    {                                        /* the rings breathe: about 25 a second while anything moves */
+        int moving = 0;
+        for (i = 0; i < LC_CHANNELS; i++) {
+            float m = scene.ch[i].peak * 2.5f, was = ui.meter[i];
+            m = m > 1.0f ? 1.0f : m;
+            ui.meter[i] = m > was ? m : was * 0.88f;
+            if (ui.meter[i] < 0.01f)
+                ui.meter[i] = 0.0f;
+            moving |= ui.meter[i] != was;
+        }
+        if (ui.redraw) {
+            ui.redraw = 0;
+            ui.scope_at = now;
+            draw();
+        } else if (moving && now - ui.scope_at >= 40u) {
+            ui.scope_at = now;
+            draw_scope();
+        }
     }
 }
 

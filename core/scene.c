@@ -11,6 +11,7 @@ void lc_init(lc_scene *s)
         ch->level = 0.8f;
         ch->pan = 0.5f;
         ch->mute = 0;
+        ch->peak = 0.0f;
     }
 }
 
@@ -47,13 +48,21 @@ void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
     float gl, gr;
     uint32_t k;
     syn_render(&c->syn, c->tl, c->tr, n);        /* the voices run even when muted, so unmuting joins the loop in time */
+    c->peak = 0.0f;
     if (c->mute)
         return;
     gl = c->level * (c->pan < 0.5f ? 1.0f : 2.0f * (1.0f - c->pan));
     gr = c->level * (c->pan > 0.5f ? 1.0f : 2.0f * c->pan);
     for (k = 0; k < n; k++) {
-        l[k] += c->tl[k] * gl;
-        r[k] += c->tr[k] * gr;
+        float a = c->tl[k] * gl, b = c->tr[k] * gr;
+        l[k] += a;
+        r[k] += b;
+        a = a < 0.0f ? -a : a;
+        b = b < 0.0f ? -b : b;
+        if (a > c->peak)
+            c->peak = a;
+        if (b > c->peak)
+            c->peak = b;
     }
 }
 

@@ -18,6 +18,7 @@ typedef struct {
     float level;                     /* 0..1 */
     float pan;                       /* 0 left, 0.5 centre, 1 right */
     uint8_t mute;
+    float peak;                      /* the loudest sample of the last block, after level and pan (0 when muted) */
     float tl[LC_BLOCK], tr[LC_BLOCK];   /* the instrument's block, before level and pan */
 } lc_channel;
 
