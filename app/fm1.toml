@@ -1,6 +1,6 @@
 # LOOPCAST's build settings (tools/build.py)
 name = "LOOPCAST"              # APP_NAME is in app.h; this names the build's files
-id_prefix = "FM-1_58"          # package identity (each firmware its own): dev FM-1_5800, releases FM-1_58XXYYZZ
+id_prefix = "FM-1_581977"      # package identity (each firmware its own): dev FM-1_5819770, releases FM-1_581977XXYYZZ
 usb_manufacturer = "LOOPCAST"
 usb_product = "LOOPCAST FM-1"
 o2 = ["../core/*.c"]           # the engine core at -O2, compiled apart
