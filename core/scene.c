@@ -8,13 +8,15 @@ void lc_init(lc_scene *s)
 {
     int c, i, k;
     dsp_init();
+    wt_build(&s->wt);
     for (c = 0; c < LC_CHANNELS; c++) {
         lc_channel *ch = &s->ch[c];
-        for (i = 0; i < SUB_NPARAM; i++)
-            ch->p[i] = SUB_PRESETS[0].p[i];
+        ch->engine = EN_SUB;
+        for (i = 0; i < LC_NP; i++)
+            ch->p[i] = PRESETS[0].p[i];
         ch->ver = 1;
         ch->comp_ver = 0;
-        sub_lfo_init(&ch->lfo);
+        vox_lfo_init(&ch->lfo);
         ch->level = 0.8f;
         ch->pan = 0.5f;
         ch->mute = 0;
@@ -30,19 +32,23 @@ void lc_init(lc_scene *s)
 
 int lc_core_of(int ch) { return ch >> 1; }
 
-void lc_patch_set(lc_scene *s, int ch, const uint8_t *p)
+void lc_patch_set(lc_scene *s, int ch, int engine, const uint8_t *p)
 {
     int i;
-    for (i = 0; i < SUB_NPARAM; i++)
-        s->ch[ch].p[i] = p[i] > SUB_PARAMS[i].max ? SUB_PARAMS[i].max : p[i];
+    s->ch[ch].engine = (uint8_t)(engine < 0 || engine >= LC_NENGINES ? 0 : engine);
+    for (i = 0; i < LC_NP; i++) {
+        const param_def *d = param_def_of(s->ch[ch].engine, i);
+        s->ch[ch].p[i] = d && p[i] > d->max ? d->max : d ? p[i] : 0;
+    }
     s->ch[ch].ver++;
 }
 
 void lc_param_set(lc_scene *s, int ch, int idx, int v)
 {
-    if (idx < 0 || idx >= SUB_NPARAM)
+    const param_def *d = param_def_of(s->ch[ch].engine, idx);
+    if (!d)
         return;
-    s->ch[ch].p[idx] = (uint8_t)(v < 0 ? 0 : v > SUB_PARAMS[idx].max ? SUB_PARAMS[idx].max : v);
+    s->ch[ch].p[idx] = (uint8_t)(v < 0 ? 0 : v > d->max ? d->max : v);
     s->ch[ch].ver++;
 }
 
@@ -102,7 +108,7 @@ void lc_note_on(lc_scene *s, int ch, int note, float vel)
     v->ch = (uint8_t)ch;
     v->gate = 1;
     v->age = ++pl->clock;
-    sub_voice_start(&v->d, &c->comp, note, vel, fresh, (uint32_t)ch);
+    vox_voice_start(&v->d, &c->comp, note, vel, fresh, (uint32_t)ch);
 }
 
 void lc_note_off(lc_scene *s, int ch, int note)
@@ -116,7 +122,7 @@ void lc_note_off(lc_scene *s, int ch, int note)
         lc_voice *v = &pl->v[i];
         if (v->used && v->ch == ch && v->gate && v->d.note == note) {
             v->gate = 0;
-            sub_voice_release(&v->d);
+            vox_voice_release(&v->d);
         }
     }
 }
@@ -167,16 +173,16 @@ void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
     int i;
     if (c->ver != c->comp_ver) {
         c->comp_ver = c->ver;
-        sub_compile(&c->comp, c->p);
+        vox_compile(&c->comp, c->engine, c->p, &s->wt);
     }
     for (k = 0; k < n; k++)
         c->tl[k] = 0.0f;
     for (at = 0; at < n; at += STEP) {           /* the voices run even when muted, so unmuting joins in time */
         uint32_t len = n - at < STEP ? n - at : STEP;
-        float lfo = sub_lfo_step(&c->lfo, &c->comp, len, (uint32_t)ch);
+        float lfo = vox_lfo_step(&c->lfo, &c->comp, len, (uint32_t)ch);
         for (i = 0; i < LC_POOL; i++) {
             lc_voice *v = &pl->v[i];
-            if (v->used && v->ch == ch && !sub_voice_render(&v->d, &c->comp, lfo, c->tl + at, len))
+            if (v->used && v->ch == ch && !vox_voice_render(&v->d, &c->comp, lfo, c->tl + at, len))
                 v->used = 0;
         }
     }

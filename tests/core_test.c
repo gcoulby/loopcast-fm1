@@ -156,7 +156,7 @@ static void test_engine(void)
     static lc_scene a, b;
     static run_t ra, rb, rc;
     static const event held[] = {{0.0f, 0, 48, 1.0f}};
-    uint8_t p[SUB_NPARAM];
+    uint8_t p[LC_NP];
     int i;
     printf("engine\n");
     lc_init(&a);
@@ -165,32 +165,32 @@ static void test_engine(void)
     run(&b, held, 1, 0.5f, &rb);
     check(ra.hash == rb.hash, "the same notes render the same twice");
     check(ra.peak > 0.02f && ra.peak < 1.0f && !ra.bad, "a note sounds, within bounds, with no NaN");
-    for (i = 0; i < SUB_NPARAM; i++)
-        p[i] = SUB_PRESETS[2].p[i];                /* the pluck, filter shut then open */
+    for (i = 0; i < LC_NP; i++)
+        p[i] = PRESETS[2].p[i];                    /* the pluck, filter shut then open */
     p[P_CUTOFF] = 10;
     p[P_FENV] = 50;
     p[P_RESO] = 0;
     lc_init(&a);
-    lc_patch_set(&a, 0, p);
+    lc_patch_set(&a, 0, EN_SUB, p);
     run(&a, held, 1, 0.0058f, &ra);             /* the first block, while the note is loud */
     p[P_CUTOFF] = 90;
     lc_init(&b);
-    lc_patch_set(&b, 0, p);
+    lc_patch_set(&b, 0, EN_SUB, p);
     run(&b, held, 1, 0.0058f, &rb);
     printf("  roughness: cutoff 10 %.2f, cutoff 90 %.2f\n", roughness(&ra), roughness(&rb));
     check(roughness(&ra) > 0.001f && roughness(&rb) > 3.0f * roughness(&ra), "a lower cutoff takes out the high frequencies");
-    for (i = 0; i < SUB_NPARAM; i++)
-        p[i] = SUB_PRESETS[6].p[i];                /* the wobble: the most resonant, the busiest LFO */
+    for (i = 0; i < LC_NP; i++)
+        p[i] = PRESETS[6].p[i];                    /* the wobble: the most resonant, the busiest LFO */
     p[P_RESO] = 100;
     p[P_CUTOFF] = 100;
     lc_init(&a);
-    lc_patch_set(&a, 0, p);
+    lc_patch_set(&a, 0, EN_SUB, p);
     lc_note_on(&a, 0, 100, 1.0f);
     run(&a, held, 1, 1.0f, &ra);
     check(!ra.bad && ra.peak < 4.0f, "full resonance at full cutoff stays finite and bounded");
     p[P_FTYPE] = 2;
     lc_init(&a);
-    lc_patch_set(&a, 0, p);
+    lc_patch_set(&a, 0, EN_SUB, p);
     run(&a, held, 1, 0.5f, &ra);
     check(!ra.bad && ra.peak < 4.0f, "the high-pass stays finite and bounded");
     lc_init(&a);                                   /* the pad: a note, its key held, then let go */
@@ -202,16 +202,16 @@ static void test_engine(void)
     check(lc_voices(&a, 0) == 1, "and in its release");
     blocks(&a, 800);
     check(lc_voices(&a, 0) == 0, "a released voice ends and is free");
-    for (i = 0; i < SUB_NPARAM; i++)
-        p[i] = SUB_PRESETS[2].p[i];
+    for (i = 0; i < LC_NP; i++)
+        p[i] = PRESETS[2].p[i];
     lc_init(&a);
-    lc_patch_set(&a, 0, p);
+    lc_patch_set(&a, 0, EN_SUB, p);
     run(&a, held, 1, 4.0f, &ra);
     check(lc_voices(&a, 0) == 0, "a plucked voice that has died away frees itself while the key is held");
     lc_init(&a);                                   /* a tame range of every parameter: clamped, never broken */
     memset(p, 255, sizeof p);
-    lc_patch_set(&a, 0, p);
-    check(a.ch[0].p[P_WAVE1] == 3 && a.ch[0].p[P_CUTOFF] == 100, "parameters are held to their range");
+    lc_patch_set(&a, 0, EN_SUB, p);
+    check(a.ch[0].p[P_E0] == 3 && a.ch[0].p[P_CUTOFF] == 100, "parameters are held to their range");
     run(&a, held, 1, 0.5f, &rc);
     check(!rc.bad, "every parameter at its limit still renders finite samples");
 }
@@ -271,8 +271,10 @@ static void scene_setup(lc_scene *sc)
 {
     int c;
     lc_init(sc);
-    for (c = 0; c < LC_CHANNELS; c++)
-        lc_patch_set(sc, c, SUB_PRESETS[c].p);
+    for (c = 0; c < LC_CHANNELS; c++) {                /* a pad, a bass, an electric piano and a wavetable glass */
+        static const int pick[LC_CHANNELS] = {0, 1, 8, 14};
+        lc_patch_set(sc, c, PRESETS[pick[c]].engine, PRESETS[pick[c]].p);
+    }
     sc->ch[0].pan = 0.2f;
     sc->ch[1].level = 0.5f;
     sc->ch[2].pan = 0.8f;
@@ -411,6 +413,32 @@ static void test_scene(void)
           "channels 1 and 2 are on core 0, 3 and 4 on core 1");
 }
 
+/* every engine at its extremes and in between, low and very high notes: finite, bounded, and quiet when told to be */
+static void test_extremes(void)
+{
+    static lc_scene s;
+    static run_t r;
+    static event hi[2] = {{0.0f, 0, 24, 1.0f}, {0.0f, 0, 120, 1.0f}};
+    uint8_t p[LC_NP];
+    int e, mode, i, bad = 0, loud = 0;
+    printf("extremes\n");
+    for (e = 0; e < LC_NENGINES; e++)
+        for (mode = 0; mode < 4; mode++) {
+            for (i = 0; i < LC_NP; i++) {
+                const param_def *d = param_def_of(e, i);
+                p[i] = !d ? 0 : mode == 0 ? 0 : mode == 1 ? d->max : (uint8_t)(dsp_rand(3, (uint32_t)e, (uint32_t)mode, (uint32_t)i) % (d->max + 1u));
+            }
+            lc_init(&s);
+            lc_patch_set(&s, 0, e, p);
+            p[P_AS] = 100;
+            run(&s, hi, 2, 0.25f, &r);
+            bad |= r.bad;
+            loud |= r.peak > 4.0f;
+        }
+    check(!bad, "every engine at zero, full and scattered settings, a low and a very high note, stays finite");
+    check(!loud, "and stays bounded");
+}
+
 static void test_presets(void)
 {
     static lc_scene s;
@@ -419,19 +447,19 @@ static void test_presets(void)
                                   {0.8f, 0, 48, 0.0f}, {0.8f, 0, 55, 0.0f}, {0.8f, 0, 60, 0.0f}, {0.8f, 0, 64, 0.0f}};
     int i, ok = 1;
     printf("presets\n");
-    for (i = 0; i < SUB_NPRESET; i++) {
+    for (i = 0; i < LC_NPRESET; i++) {
         char name[48] = "preset_";
         int j;
         lc_init(&s);
-        lc_patch_set(&s, 0, SUB_PRESETS[i].p);
+        lc_patch_set(&s, 0, PRESETS[i].engine, PRESETS[i].p);
         run(&s, chord, 8, 1.2f, &r);
         ok &= !r.bad && r.peak > 0.005f && r.peak < 2.0f;
-        for (j = 0; SUB_PRESETS[i].name[j] && j < 20; j++)
-            name[7 + j] = SUB_PRESETS[i].name[j] == ' ' ? '_' : SUB_PRESETS[i].name[j];
+        for (j = 0; PRESETS[i].name[j] && j < 20; j++)
+            name[7 + j] = PRESETS[i].name[j] == ' ' ? '_' : PRESETS[i].name[j];
         name[7 + j] = 0;
         record(name, r.hash);
     }
-    check(ok, "every preset plays a chord, audible, finite and within bounds");
+    check(ok, "every preset (all five engines) plays a chord, audible, finite and within bounds");
 }
 
 static int compare_golden(const char *path, int update)
@@ -489,6 +517,7 @@ int main(int argc, char **argv)
     test_pool();
     test_scene();
     test_presets();
+    test_extremes();
     failures += compare_golden(golden, update);
     printf(failures ? "core: %d FAILED\n" : "core: all passed\n", failures);
     return failures != 0;

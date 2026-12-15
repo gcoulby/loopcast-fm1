@@ -1,7 +1,7 @@
 # Golden render hashes of the engine core (tests/core_test.c). Rewritten only by
 # GOLDEN_UPDATE=1 tests/run_tests.sh, after an intended change of the sound.
-scene_mix cc96d13c
-scene_stem 950f8283
+scene_mix 247b8be9
+scene_stem 2d5dc9b6
 preset_PAD 3a6ba494
 preset_SUB_BASS 7beedd32
 preset_PLUCK 19291bb0
@@ -10,3 +10,21 @@ preset_KEYS 0190aaa6
 preset_STRINGS e1c1357e
 preset_WOBBLE 79ead67c
 preset_ACID 84bf2a0e
+preset_EPIANO 3c470e2e
+preset_FM_BASS 86af758a
+preset_BELL a51facd4
+preset_FM_PAD 4abcbae0
+preset_FM_GLASS 2d4647ce
+preset_VOWEL_PAD 2d47872c
+preset_WT_GLASS 5749bbf6
+preset_TINE c9b0d9e2
+preset_BUZZ_BASS 87e820c2
+preset_CHOIR 07525c32
+preset_ORGAN a27d287a
+preset_CHOIR_AH fdec124e
+preset_GLASS_BELLS 349bb8a2
+preset_SOFT_BRASS 0cc07d80
+preset_WARM_FOLD a67042d0
+preset_GRIT_BASS d4c15554
+preset_BUZZ_LEAD 3c9f938e
+preset_SINE_TRI 96ec3128

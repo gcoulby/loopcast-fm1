@@ -21,7 +21,8 @@ typedef struct {
     int8_t trans[LC_CHANNELS];           /* semitones, -24 .. +24 */
     uint8_t cap[LC_CHANNELS];            /* the most voices a channel may hold, 1 .. LC_CAP_MAX */
     uint8_t preset[LC_CHANNELS];         /* the preset last loaded into the channel */
-    uint8_t p[LC_CHANNELS][SUB_NPARAM];  /* each channel's patch */
+    uint8_t eng[LC_CHANNELS];            /* each channel's engine */
+    uint8_t p[LC_CHANNELS][LC_NP];       /* each channel's patch */
 } settings_t;
 static settings_t set;
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
@@ -34,7 +35,7 @@ static const uint16_t CH_COL[LC_CHANNELS] = {RGB(255, 168, 128), RGB(128, 204, 2
                                              RGB(210, 164, 242)};   /* peach, sky, mint, lilac */
 
 /* ------------------------------------------------------------------ audio --- */
-static lc_scene scene;
+static PLAT_POOL lc_scene scene;         /* the big buffers live in the pool, which is not cleared at boot */
 static float mix_l[2][LC_BLOCK], mix_r[2][LC_BLOCK];     /* each core's sum of its channels */
 static float gain_now;                   /* glides to MASTER: no step at a block's edge */
 static int two_cores;                    /* the second core runs */
@@ -155,6 +156,8 @@ void app_panic(void)
 }
 
 /* --------------------------------------------------------------- settings --- */
+static const uint8_t DEFAULT_PRESET[LC_CHANNELS] = {0, 1, 8, 14};   /* a pad, a bass, an electric piano, a glass */
+
 static void settings_defaults(void)
 {
     int c, i;
@@ -168,9 +171,10 @@ static void settings_defaults(void)
         set.mute[c] = 0;
         set.trans[c] = c == 1 ? -12 : 0;
         set.cap[c] = LC_CAP_DEFAULT;
-        set.preset[c] = (uint8_t)c;
-        for (i = 0; i < SUB_NPARAM; i++)
-            set.p[c][i] = SUB_PRESETS[c].p[i];
+        set.preset[c] = DEFAULT_PRESET[c];
+        set.eng[c] = PRESETS[DEFAULT_PRESET[c]].engine;
+        for (i = 0; i < LC_NP; i++)
+            set.p[c][i] = PRESETS[DEFAULT_PRESET[c]].p[i];
     }
 }
 
@@ -181,12 +185,14 @@ static int settings_valid(void)
         return 0;
     for (c = 0; c < LC_CHANNELS; c++)
         if (set.level[c] > 100u || set.pan[c] > 100u || set.mute[c] > 1u || set.trans[c] < -24 || set.trans[c] > 24 ||
-            set.cap[c] < 1u || set.cap[c] > LC_CAP_MAX || set.preset[c] >= SUB_NPRESET)
+            set.cap[c] < 1u || set.cap[c] > LC_CAP_MAX || set.preset[c] >= LC_NPRESET || set.eng[c] >= LC_NENGINES)
             return 0;
     for (c = 0; c < LC_CHANNELS; c++)
-        for (i = 0; i < SUB_NPARAM; i++)
-            if (set.p[c][i] > SUB_PARAMS[i].max)
+        for (i = 0; i < LC_NP; i++) {
+            const param_def *d = param_def_of(set.eng[c], i);
+            if (d ? set.p[c][i] > d->max : set.p[c][i] != 0)
                 return 0;
+        }
     return 1;
 }
 
@@ -205,13 +211,14 @@ static void settings_load(void)          /* the saved settings, or the defaults 
         settings_defaults();
     for (c = 0; c < LC_CHANNELS; c++) {
         channel_apply(c);
-        lc_patch_set(&scene, c, set.p[c]);
+        lc_patch_set(&scene, c, set.eng[c], set.p[c]);
     }
     sel_now = set.sel;
 }
 
 void app_init(void)
 {
+    scene.wt.ready = 0;                  /* (the pool holds whatever was there) */
     lc_init(&scene);
     settings_load();
     two_cores = plat_cpu2_set(1) == 0;   /* else one core: the first does all the work */
@@ -395,24 +402,31 @@ static void select_channel(int c)
 }
 
 /* the pages of four knobs: a page button opens them, pressing it again steps through its pages */
-enum { PG_HOME, PG_OSC, PG_TONE, PG_FILTER, PG_AENV, PG_FENV, PG_LFO, NPG };
+enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_ENG0, NPG = PG_ENG0 + 5 };
 #define NOP 255u
-static const struct {
-    const char *name;
-    uint8_t id[4];                       /* SUB_PARAMS indexes; HOME is the channel's own */
-} PAGE[NPG] = {
-    {"HOME", {NOP, NOP, NOP, NOP}},
-    {"OSC", {P_WAVE1, P_WAVE2, P_DETUNE, P_MIX}},
-    {"TONE", {P_SUB, P_PW, P_KEYTRK, NOP}},
-    {"FILTER", {P_CUTOFF, P_RESO, P_FENV, P_FTYPE}},
-    {"AMP ENV", {P_AA, P_AD, P_AS, P_AR}},
-    {"FLT ENV", {P_FA, P_FD, P_FS, P_FR}},
-    {"LFO", {P_LRATE, P_LDEPTH, P_LSHAPE, P_LDEST}},
-};
+static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO",
+                                           "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
+static int page_id(int page, int k)      /* the parameter on a page's knob, or NOP */
+{
+    static const uint8_t F[5][4] = {{0, 0, 0, 0}, {P_CUTOFF, P_RESO, P_FENV, P_FTYPE}, {P_KEYTRK, NOP, NOP, NOP},
+                                    {P_AA, P_AD, P_AS, P_AR}, {P_FA, P_FD, P_FS, P_FR}};
+    int n;
+    if (page == PG_HOME)
+        return NOP;
+    if (page == PG_LFO) {
+        static const uint8_t L[4] = {P_LRATE, P_LDEPTH, P_LSHAPE, P_LDEST};
+        return L[k];
+    }
+    if (page < PG_LFO)
+        return F[page][k];
+    n = (page - PG_ENG0) * 4 + k;
+    return n < ENGINES[set.eng[set.sel]].nparam ? P_E0 + n : (int)NOP;
+}
+static int eng_pages(void) { return (ENGINES[set.eng[set.sel]].nparam + 3) / 4; }
 
 static void param_text(int id, int v, char *t)   /* a parameter's value as the card shows it */
 {
-    const sub_param_def *d = &SUB_PARAMS[id];
+    const param_def *d = param_def_of(set.eng[set.sel], id);
     t[0] = 0;
     if (d->kind == SPK_ENUM)
         text_cat(t, d->labels[v]);
@@ -424,7 +438,7 @@ static void param_text(int id, int v, char *t)   /* a parameter's value as the c
 
 static void param_step(int c, int id, int32_t e)
 {
-    const sub_param_def *d = &SUB_PARAMS[id];
+    const param_def *d = param_def_of(set.eng[c], id);
     int32_t v = clamp((int32_t)set.p[c][id] + (d->max > 10 ? 2 : 1) * e, 0, d->max);
     char t[12];
     if (v == set.p[c][id])
@@ -441,8 +455,8 @@ static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the
     int c = set.sel;
     char t[12];
     if (ui.page != PG_HOME) {
-        if (PAGE[ui.page].id[k] != NOP)
-            param_step(c, PAGE[ui.page].id[k], e);
+        if (page_id(ui.page, k) != (int)NOP)
+            param_step(c, page_id(ui.page, k), e);
         return;
     }
     if (k == 0) {
@@ -466,27 +480,62 @@ static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the
     set_dirty = 1;
 }
 
-static void page_open(int first, int count)     /* a page button: its first page, then the next each press */
+static void page_show(int page)
 {
-    if (ui.page >= first && ui.page < first + count)
-        ui.page = (uint8_t)(first + (ui.page - first + 1) % count);
-    else
-        ui.page = (uint8_t)first;
+    ui.page = (uint8_t)page;
     ui.redraw = 1;
-    app_say(PAGE[ui.page].name, "");
+    if (page >= PG_ENG0) {               /* the engine's name, and the page of its knobs */
+        char t[12];
+        t[0] = 0;
+        text_cat(t, PAGE_NAME[page]);
+        app_say(ENGINES[set.eng[set.sel]].name, t);
+    } else {
+        app_say(PAGE_NAME[page], "");
+    }
 }
 
-static void preset_step(int32_t e)       /* PRESET: the next patch for the selected channel */
+static void page_edit(void)              /* EDIT: the engine's pages, then the filter's, then round again */
 {
-    int c = set.sel, i, n = ((int)set.preset[c] + (int)e) % SUB_NPRESET;
-    if (n < 0)
-        n += SUB_NPRESET;
+    int n = eng_pages();
+    if (ui.page >= PG_ENG0 && ui.page - PG_ENG0 + 1 < n)
+        page_show(ui.page + 1);
+    else if (ui.page >= PG_ENG0)
+        page_show(PG_FILTER);
+    else if (ui.page == PG_FILTER)
+        page_show(PG_FILT2);
+    else
+        page_show(PG_ENG0);
+}
+
+static void preset_load(int c, int n)    /* a preset into a channel, and with it the preset's engine */
+{
+    int i;
     set.preset[c] = (uint8_t)n;
-    for (i = 0; i < SUB_NPARAM; i++)
-        set.p[c][i] = SUB_PRESETS[n].p[i];
-    lc_patch_set(&scene, c, set.p[c]);
+    set.eng[c] = PRESETS[n].engine;
+    for (i = 0; i < LC_NP; i++)
+        set.p[c][i] = PRESETS[n].p[i];
+    lc_patch_set(&scene, c, set.eng[c], set.p[c]);
     set_dirty = 1;
-    app_say("PRESET", SUB_PRESETS[n].name);
+    if (ui.page >= PG_ENG0 && ui.page - PG_ENG0 >= eng_pages())
+        ui.page = PG_ENG0;
+}
+
+static void preset_step(int32_t e)       /* PRESET: the next patch of the engine, for the selected channel */
+{
+    int c = set.sel, n = set.preset[c];
+    for (; e != 0; e += e < 0 ? 1 : -1)
+        n = preset_next(set.eng[c], n, e < 0 ? -1 : 1);
+    preset_load(c, n);
+    app_say("PRESET", PRESETS[n].name);
+}
+
+static void engine_step(int32_t e)       /* ALGORITHM: the next engine, on its first preset */
+{
+    int c = set.sel, g = (int)set.eng[c] + (e < 0 ? -1 : 1);
+    if (g < 0 || g >= LC_NENGINES)
+        return;
+    preset_load(c, preset_first(g));
+    app_say("ENGINE", ENGINES[g].name);
 }
 
 static void mute_toggle(void)
@@ -535,13 +584,13 @@ static void input(void)
             if (ui.page == PG_HOME)
                 mute_toggle();           /* HOME again, on the home page: mute the channel */
             else
-                page_open(PG_HOME, 1);
+                page_show(PG_HOME);
         } else if (k == B_EDIT)
-            page_open(PG_OSC, 3);
+            page_edit();
         else if (k == B_ENV)
-            page_open(PG_AENV, 2);
+            page_show(ui.page == PG_AENV ? PG_FENV : PG_AENV);
         else if (k == B_LFO)
-            page_open(PG_LFO, 1);
+            page_show(PG_LFO);
         else if (k == B_REC && FM1B_BLE)
             ui.rec_t = plat_ms();                /* a press: on release (a hold switches Bluetooth) */
         else if (k == B_SAVE) {
@@ -586,7 +635,7 @@ static void input(void)
         } else if (k == EN_PRESET) {
             preset_step(e);
         } else if (k == EN_ALGO) {
-            app_say("ENGINE", "SUBTRACTIVE");
+            engine_step(e);
         } else {
             int_text(ui.turns[k], t);
             app_say(ENC_NAME[k], t);
@@ -804,7 +853,13 @@ static void draw(void)
             t[2] = (char)('1' + c);
             t[3] = ' ';
             t[4] = 0;
-            text_cat(t, PAGE[ui.page].name);
+            text_cat(t, ui.page >= PG_ENG0 ? ENGINES[set.eng[c]].name : PAGE_NAME[ui.page]);
+            if (ui.page >= PG_ENG0 && eng_pages() > 1) {
+                text_cat(t, " ");
+                v[0] = (char)('1' + ui.page - PG_ENG0);
+                v[1] = 0;
+                text_cat(t, v);
+            }
             px_text(8, 9, 2, t, CH_COL[c]);
         }
         for (i = 0; i < 2; i++) {            /* each core: its load, average and peak, and its voices in use */
@@ -844,13 +899,13 @@ static void draw(void)
         card(3, "VOICES", v, (int32_t)set.cap[c] * 46 / LC_CAP_MAX);
     } else {
         for (i = 0; i < 4; i++) {
-            uint8_t id = PAGE[ui.page].id[i];
-            if (id == NOP) {
+            int id = page_id(ui.page, (int)i);
+            if (id == (int)NOP) {
                 card((int)i, "-", "", 0);
                 continue;
             }
             param_text(id, set.p[c][id], v);
-            card((int)i, SUB_PARAMS[id].name, v, (int32_t)set.p[c][id] * 46 / SUB_PARAMS[id].max);
+            card((int)i, param_def_of(set.eng[c], id)->name, v, (int32_t)set.p[c][id] * 46 / param_def_of(set.eng[c], id)->max);
         }
     }
     cv_blit(0, 188);
@@ -961,8 +1016,10 @@ int app_expect(const char *what, int *got)
         *got = lc_voices(&scene, atoi(what + 6) % LC_CHANNELS);
     else if (!strcmp(what, "page"))          /* the page of knobs: 0 home, 1 osc, 2 tone, 3 filter, 4 amp env, 5 filter env, 6 lfo */
         *got = ui.page;
+    else if (!strncmp(what, "eng", 3))
+        *got = set.eng[atoi(what + 3) % LC_CHANNELS];
     else if (!strncmp(what, "p", 1) && what[1] >= '0' && what[1] <= '9')   /* pN: the selected channel's parameter N */
-        *got = set.p[set.sel][atoi(what + 1) % SUB_NPARAM];
+        *got = set.p[set.sel][atoi(what + 1) % LC_NP];
     else if (!strncmp(what, "cap", 3))
         *got = set.cap[atoi(what + 3) % LC_CHANNELS];
     else if (!strncmp(what, "preset", 6))

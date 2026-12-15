@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Graham Coulby */
-/* The scene: four channels, each with a subtractive patch, a level, a pan and a mute. Two channels share a voice
+/* The scene: four channels, each with an engine and a patch, a level, a pan and a mute. Two channels share a voice
  * pool on each core (lc_core_of says which): a voice is taken when a note starts, a channel never holds more than
  * its cap, and when the pool runs out the oldest voice goes, one already fading first. While the caps on a core
  * add up to no more than the pool, a channel never takes another's voice, so it sounds the same alone (a stem) as
@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #include "dsp.h"
-#include "sub.h"
+#include "engine.h"
 
 #define LC_CHANNELS 4
 #define LC_BLOCK 256u                /* the most frames one render call takes */
@@ -20,7 +20,7 @@
 #define LC_CAP_DEFAULT 6
 
 typedef struct {
-    sub_voice d;
+    vox_voice d;
     uint8_t used, ch, gate;
     uint32_t age;                    /* the note's number in its pool, for finding the oldest */
 } lc_voice;
@@ -31,11 +31,12 @@ typedef struct {
 } lc_pool;
 
 typedef struct {
-    uint8_t p[SUB_NPARAM];           /* the patch, as the knobs show it */
+    uint8_t engine;                  /* EN_SUB ... */
+    uint8_t p[LC_NP];                /* the patch, as the knobs show it */
     volatile uint32_t ver;           /* counts changes to the patch: the render compiles it when this has moved */
     uint32_t comp_ver;
-    sub_comp comp;
-    sub_lfo lfo;
+    vox_comp comp;
+    vox_lfo lfo;
     float level;                     /* 0..1 */
     float pan;                       /* 0 left, 0.5 centre, 1 right */
     uint8_t mute, cap;
@@ -46,11 +47,12 @@ typedef struct {
 typedef struct {
     lc_channel ch[LC_CHANNELS];
     lc_pool pool[2];
+    wt_bank wt;                      /* the wavetables, built by lc_init */
 } lc_scene;
 
 void lc_init(lc_scene *s);
 int lc_core_of(int ch);              /* 0 or 1: the core that renders the channel */
-void lc_patch_set(lc_scene *s, int ch, const uint8_t *p);
+void lc_patch_set(lc_scene *s, int ch, int engine, const uint8_t *p);   /* a whole patch, for an engine */
 void lc_param_set(lc_scene *s, int ch, int idx, int v);
 void lc_cap_set(lc_scene *s, int ch, int cap);
 void lc_note_on(lc_scene *s, int ch, int note, float vel);

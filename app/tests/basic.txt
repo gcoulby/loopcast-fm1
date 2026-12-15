@@ -40,45 +40,65 @@ expect cap1 6
 turn K4 -2
 wait 30
 expect cap1 4
-# the pages: EDIT steps through osc, tone and filter; ENV through amplitude and filter
+# the pages: EDIT steps through the engine's pages, then the filter's; ENV through amplitude and filter
+tap EDIT
+wait 30
+expect page 6
+expect p17 1
+turn K1 1
+wait 30
+expect p17 2
+tap EDIT
+wait 30
+expect page 7
 tap EDIT
 wait 30
 expect page 1
-expect p0 1
-turn K1 1
+turn K1 5
 wait 30
-expect p0 2
+expect p0 40
 tap EDIT
 wait 30
 expect page 2
 tap EDIT
 wait 30
+expect page 6
+tap ENV
+wait 30
 expect page 3
-turn K1 5
-wait 30
-expect p6 40
-tap EDIT
-wait 30
-expect page 1
 tap ENV
 wait 30
 expect page 4
-tap ENV
-wait 30
-expect page 5
 tap LFO
 wait 30
-expect page 6
+expect page 5
 tap HOME
 wait 30
 expect page 0
 expect mute1 0
-# PRESET loads the next patch into the channel
+# PRESET steps through the engine's patches, ALGORITHM changes engine
 turn PRESET 1
 wait 30
 expect preset1 2
-expect p0 0
-expect p6 25
+expect p0 25
+turn ALGO 1
+wait 30
+expect eng1 1
+expect preset1 8
+expect p0 85
+turn ALGO 1
+turn ALGO 1
+turn ALGO 1
+wait 30
+expect eng1 4
+turn ALGO -1
+turn ALGO -1
+turn ALGO -1
+turn ALGO -1
+wait 30
+expect eng1 0
+expect preset1 0
+expect p0 42
 # HOME again, on the home page: mute the channel
 tap HOME
 wait 30
@@ -92,7 +112,7 @@ tap EDIT
 tap EDIT
 turn K1 5
 wait 30
-expect p6 35
+expect p0 52
 tap SAVE
 wait 30
 expect dirty 0
@@ -104,8 +124,9 @@ expect level1 70
 expect pan1 60
 expect trans1 -9
 expect cap1 4
-expect preset1 2
-expect p6 35
+expect preset1 0
+expect eng1 0
+expect p0 52
 expect mute1 1
 expect octave 1
 expect page 0
