@@ -14,8 +14,10 @@ int lc_ble_off(void);
 
 /* the store: the app's objects, the panel calibration (the platform's) and Bluetooth's address and pairing among
  * them, and their flash offsets */
-enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_NOBJ };
-#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u}
+enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_SCENE0, OBJ_NOBJ = OBJ_SCENE0 + 16 };   /* the player's sixteen scenes follow */
+#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u,                                                                \
+                       0x98000u, 0x9A000u, 0x9C000u, 0x9E000u, 0xA0000u, 0xA2000u, 0xA4000u, 0xA6000u,              \
+                       0xA8000u, 0xAA000u, 0xAC000u, 0xAE000u, 0xB0000u, 0xB2000u, 0xB4000u, 0xB6000u}
 
 /* the contract: the platform calls these */
 void app_init(void);                     /* boot: the engine, then the saved settings (or defaults) */

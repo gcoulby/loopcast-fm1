@@ -15,13 +15,18 @@ turn ALGO 1
 wait 100
 expect eng1 1
 tap EDIT
+wait 300
+expect page 6
+shot menu.png
+tap EDIT
 wait 1000
-expect page 13
+expect page 16
 shot engine.png
 tap EDIT
 tap EDIT
 tap EDIT
 wait 300
+expect page 1
 shot filter.png
 tap ENV
 wait 300
@@ -29,50 +34,65 @@ shot envelope.png
 tap LFO
 wait 300
 shot lfo.png
-# the sequencer: pick a step, a note, a lock
+# the sequencer: four patterns in view, the white keys are the steps
+tap SEQ
+wait 400
+expect page 7
+shot sequencer.png
+key 2 down 90
+wait 200
+shot step-hold.png
+key 6 down 90
+key 6 up
+key 2 up
 tap SEQ
 wait 300
-expect page 6
-turn K1 3
-turn K2 5
-wait 300
+expect page 8
 shot step.png
 tap SEQ
 wait 300
-expect page 7
+expect page 9
 turn K1 1
 turn K2 12
 wait 300
-shot pattern.png
-# the scene: tempo, loop length, print
+shot lock.png
+# scenes and settings
+tap GLO
+wait 300
+expect page 10
+turn K1 -1
+wait 100
+turn K1 -1
+wait 300
+shot scenes.png
 tap GLO
 turn K1 8
 turn K3 1
 wait 300
-expect page 8
+expect page 11
 shot scene.png
 tap SEL
 turn K1 4
 wait 300
-expect page 9
+expect page 12
 shot scale.png
 tap ARP
 turn K1 1
 wait 300
-expect page 10
+expect page 13
 shot chord.png
 # effects
 tap FX
 turn K4 12
 turn K2 -3
 wait 300
-expect page 11
+expect page 14
 shot effects.png
 tap FX
 turn K2 20
 turn K3 10
 wait 300
-expect page 12
+expect page 15
 shot effects2.png
 # print: the first pass is silent, then the loop is printed
 tap GLO

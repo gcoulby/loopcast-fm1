@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "factory.h"
 #include "scene.h"
 #include "seq.h"
 
@@ -660,6 +661,42 @@ static void test_fx_scene(void)
     (void)i;
 }
 
+static void test_factory(void)
+{
+    static lc_scene sc;
+    static seq_t q;
+    static lc_scene_data d;
+    static run_t r;
+    int n, bad_valid = 0, bad_audio = 0, silent = 0, empty_ok = 1;
+    int8_t trans[LC_CHANNELS] = {0, 0, 0, 0};
+    char name[40];
+    lc_scene_blank(&d);
+    check(lc_scene_valid(&d), "factory: the blank scene is valid");
+    for (n = 0; n < LC_CHANNELS; n++)
+        empty_ok &= d.song.trk[n].pat[0].s[0].note == 0;
+    check(empty_ok, "factory: the blank scene has empty patterns");
+    check(lc_factory_load(LC_NFACTORY, &d) < 0, "factory: a scene past the last is refused");
+    for (n = 0; n < LC_NFACTORY; n++) {
+        lc_factory_load(n, &d);
+        if (!lc_scene_valid(&d))
+            bad_valid++;
+        lc_init(&sc);
+        seq_init(&q);
+        lc_scene_apply(&sc, &d);
+        q.song = d.song;
+        play_song(&q, &sc, trans, DSP_RATE * 6, &r);
+        if (r.bad || r.peak > 1.6f)
+            bad_audio++;
+        if (r.peak < 0.02f)
+            silent++;
+        snprintf(name, sizeof name, "factory_%d", n);
+        record(name, r.hash);
+    }
+    check(bad_valid == 0, "factory: every scene is valid");
+    check(bad_audio == 0, "factory: every scene renders finite samples within bounds");
+    check(silent == 0, "factory: every scene is audible");
+}
+
 static void test_presets(void)
 {
     static lc_scene s;
@@ -740,6 +777,7 @@ int main(int argc, char **argv)
     test_seq();
     test_fx();
     test_fx_scene();
+    test_factory();
     test_presets();
     test_extremes();
     failures += compare_golden(golden, update);

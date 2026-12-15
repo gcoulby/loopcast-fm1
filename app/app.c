@@ -7,16 +7,28 @@
  * PLAY starts the loop, REC records into it. Part of the unity build (device/unity.c, host/plat_host.c), after the
  * platform: gfx.c and announce.c are in scope. */
 #include "fastmath.h"
+#include "factory.h"
 #include "scene.h"
 #include "seq.h"
 
-#define SET_MAGIC 0x4C435034u            /* "LCP4": the settings record; another magic loads defaults */
-typedef struct {
+#define SET_MAGIC 0x4C435035u            /* "LCP5": the global settings; another magic loads defaults */
+#define NUSER 16                         /* scenes the player keeps */
+#define NSLOT (LC_NFACTORY + NUSER)      /* a scene's place in the list: the factory scenes, then the player's */
+
+typedef struct {                         /* kept apart from the scenes */
     uint32_t magic;
     int8_t octave;                       /* -2 .. +2 */
-    uint8_t ble_off;                     /* Bluetooth switched off (GLO); 0, the default: on */
+    uint8_t ble_off;                     /* Bluetooth switched off (SCENE, SETTINGS); 0, the default: on */
     uint8_t sel;                         /* the selected channel, 0 .. 3 */
-    uint8_t rsv;
+    uint8_t print;                       /* 0 off, 1 the mix, 2 .. 5 a stem: the channel's output only */
+    uint8_t user;                        /* 1: start on the player's scene `idx`; 0: on factory scene `idx` */
+    uint8_t idx;
+    uint8_t rsv[2];
+} glob_t;
+static glob_t glob;
+
+typedef struct {                         /* the scene being played and edited (the song is in `seq`) */
+    char name[LC_NAME];
     uint8_t level[LC_CHANNELS];          /* 0 .. 100 */
     uint8_t pan[LC_CHANNELS];            /* 0 .. 100, 50 centre */
     uint8_t mute[LC_CHANNELS];
@@ -26,9 +38,6 @@ typedef struct {
     uint8_t eng[LC_CHANNELS];            /* each channel's engine */
     uint8_t p[LC_CHANNELS][LC_NP];       /* each channel's patch */
     uint8_t fx[LC_CHANNELS][FX_NP];      /* each channel's effects */
-    uint8_t print;                       /* 0 off, 1 the mix, 2 .. 5 a stem: the channel's output only */
-    uint8_t rsv2[3];
-    seq_song song;                       /* the patterns, tempo, loop and scale */
 } settings_t;
 static settings_t set;
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
@@ -178,79 +187,18 @@ void app_panic(void)
 }
 
 /* --------------------------------------------------------------- settings --- */
-static const uint8_t DEFAULT_PRESET[LC_CHANNELS] = {0, 1, 8, 14};   /* a pad, a bass, an electric piano, a glass */
+static void int_text(int32_t v, char *b);
+static void ui_scene_loaded(void);
+static uint32_t user_used;               /* bit n: the player's scene n has been saved */
+static char user_name[NUSER][LC_NAME];
+static int cur_slot;                     /* the loaded scene's place in the list */
+static int save_to;                      /* the player's scene SAVE writes, 0 .. NUSER - 1 */
+static lc_scene_data tmp;                /* a scene on its way to or from the flash */
 
-static void settings_defaults(void)
+static int glob_valid(void)
 {
-    int c, i;
-    set.magic = SET_MAGIC;
-    set.octave = 0;
-    set.ble_off = 0;
-    set.sel = 0;
-    set.print = 0;
-    for (c = 0; c < LC_CHANNELS; c++)
-        fx_defaults(set.fx[c]);
-    seq_song_default(&set.song);
-    for (c = 0; c < LC_CHANNELS; c++) {
-        set.level[c] = 80;
-        set.pan[c] = 50;
-        set.mute[c] = 0;
-        set.trans[c] = c == 1 ? -12 : 0;
-        set.cap[c] = LC_CAP_DEFAULT;
-        set.preset[c] = DEFAULT_PRESET[c];
-        set.eng[c] = PRESETS[DEFAULT_PRESET[c]].engine;
-        for (i = 0; i < LC_NP; i++)
-            set.p[c][i] = PRESETS[DEFAULT_PRESET[c]].p[i];
-    }
-}
-
-static int song_valid(const seq_song *g)
-{
-    int c, p, i;
-    if (g->bpm < 60 || g->bpm > 200 || (g->bars != 1 && g->bars != 2 && g->bars != 4) || g->scale >= SC_N || g->root > 11)
-        return 0;
-    for (c = 0; c < LC_CHANNELS; c++) {
-        if (g->trk[c].cur >= SEQ_PATS || g->trk[c].chord >= CH_N)
-            return 0;
-        for (p = 0; p < SEQ_PATS; p++) {
-            const seq_pat *pt = &g->trk[c].pat[p];
-            if (pt->length < 1 || pt->length > SEQ_STEPS)
-                return 0;
-            for (i = 0; i < SEQ_STEPS; i++)
-                if (pt->s[i].note > 127 || pt->s[i].vel < 1 || pt->s[i].vel > 127 || pt->s[i].len < 1 || pt->s[i].len > 64 ||
-                    (pt->s[i].lock_id >= LC_NP && pt->s[i].lock_id != SEQ_NONE))
-                    return 0;
-        }
-    }
-    return 1;
-}
-
-static int fx_valid(void)
-{
-    int c, i;
-    for (c = 0; c < LC_CHANNELS; c++)
-        for (i = 0; i < FX_NP; i++)
-            if (set.fx[c][i] > FX_PARAMS[i].max)
-                return 0;
-    return 1;
-}
-
-static int settings_valid(void)
-{
-    int c, i;
-    if (set.magic != SET_MAGIC || set.octave < -2 || set.octave > 2 || set.ble_off > 1u || set.sel >= LC_CHANNELS || set.print > 5u || !song_valid(&set.song) || !fx_valid())
-        return 0;
-    for (c = 0; c < LC_CHANNELS; c++)
-        if (set.level[c] > 100u || set.pan[c] > 100u || set.mute[c] > 1u || set.trans[c] < -24 || set.trans[c] > 24 ||
-            set.cap[c] < 1u || set.cap[c] > LC_CAP_MAX || set.preset[c] >= LC_NPRESET || set.eng[c] >= LC_NENGINES)
-            return 0;
-    for (c = 0; c < LC_CHANNELS; c++)
-        for (i = 0; i < LC_NP; i++) {
-            const param_def *d = param_def_of(set.eng[c], i);
-            if (d ? set.p[c][i] > d->max : set.p[c][i] != 0)
-                return 0;
-        }
-    return 1;
+    return glob.magic == SET_MAGIC && glob.octave >= -2 && glob.octave <= 2 && glob.ble_off <= 1u &&
+           glob.sel < LC_CHANNELS && glob.print <= 5u && glob.user <= 1u && glob.idx < (glob.user ? NUSER : LC_NFACTORY);
 }
 
 static void channel_apply(int c)         /* the settings of one channel into the scene */
@@ -270,20 +218,140 @@ static void tempo_apply(void)            /* a sixteenth note in samples, for the
     scene.step_samples = 661500 / (int32_t)seq.song.bpm;
 }
 
-static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
+static void scene_unpack(const lc_scene_data *d)    /* a scene becomes the one being played */
 {
-    int c;
-    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || !settings_valid())
-        settings_defaults();
+    int c, i;
+    for (i = 0; i < LC_NAME; i++)
+        set.name[i] = d->name[i];
     for (c = 0; c < LC_CHANNELS; c++) {
-        channel_apply(c);
-        lc_patch_set(&scene, c, set.eng[c], set.p[c]);
+        const lc_chan_data *k = &d->ch[c];
+        set.level[c] = k->level;
+        set.pan[c] = k->pan;
+        set.mute[c] = k->mute;
+        set.trans[c] = k->trans;
+        set.cap[c] = k->cap;
+        set.preset[c] = k->preset;
+        set.eng[c] = k->eng;
+        for (i = 0; i < LC_NP; i++)
+            set.p[c][i] = k->p[i];
+        for (i = 0; i < FX_NP; i++)
+            set.fx[c][i] = k->fx[i];
+        trans_now[c] = k->trans;
     }
-    sel_now = set.sel;
-    seq.song = set.song;
+    lc_scene_apply(&scene, d);
+    seq.song = d->song;
+}
+
+static void scene_pack(lc_scene_data *d)
+{
+    int c, i;
+    d->magic = LC_SCENE_MAGIC;
+    for (i = 0; i < LC_NAME; i++)
+        d->name[i] = set.name[i];
+    for (c = 0; c < LC_CHANNELS; c++) {
+        lc_chan_data *k = &d->ch[c];
+        k->level = set.level[c];
+        k->pan = set.pan[c];
+        k->mute = set.mute[c];
+        k->trans = set.trans[c];
+        k->cap = set.cap[c];
+        k->preset = set.preset[c];
+        k->eng = set.eng[c];
+        for (i = 0; i < LC_NP; i++)
+            k->p[i] = set.p[c][i];
+        for (i = 0; i < FX_NP; i++)
+            k->fx[i] = set.fx[c][i];
+    }
+    d->song = seq.song;
+}
+
+static int first_empty_user(void)
+{
+    int i;
+    for (i = 0; i < NUSER; i++)
+        if (!(user_used >> i & 1u))
+            return i;
+    return 0;
+}
+
+static int slot_fill(int slot)           /* a list place into tmp: 0 ok; a place the player has not used is a blank scene */
+{
+    if (slot < LC_NFACTORY)
+        return lc_factory_load(slot, &tmp);
+    slot -= LC_NFACTORY;
+    if (user_used >> slot & 1u) {
+        if (plat_store_load(OBJ_SCENE0 + (uint32_t)slot, &tmp, sizeof tmp) == (int)sizeof tmp && lc_scene_valid(&tmp))
+            return 0;
+        return -1;
+    }
+    lc_scene_blank(&tmp);
+    tmp.name[0] = 'S';
+    tmp.name[1] = 'C';
+    tmp.name[2] = 'E';
+    tmp.name[3] = 'N';
+    tmp.name[4] = 'E';
+    tmp.name[5] = ' ';
+    tmp.name[6] = 0;
+    {
+        char n[4];
+        int_text(slot + 1, n);
+        tmp.name[6] = n[0];
+        tmp.name[7] = n[1];
+        tmp.name[8] = 0;
+    }
+    return 0;
+}
+
+static void scene_select(int slot)       /* the loaded scene becomes the list's place `slot` */
+{
+    int was_playing = seq.playing;
+    if (slot_fill(slot) != 0)
+        lc_factory_load(0, &tmp), slot = 0;
+    lc_all_off(&scene);
+    scene_unpack(&tmp);
     tempo_apply();
-    print_now = set.print;
-    lc_stem_set(&scene, set.print >= 2 ? set.print - 2 : -1);
+    cur_slot = slot;
+    save_to = slot >= LC_NFACTORY ? slot - LC_NFACTORY : first_empty_user();
+    set_dirty = 0;
+    ui_scene_loaded();
+    if (was_playing)
+        req = 1;                         /* the loop starts again from its top */
+}
+
+static void settings_defaults(void)
+{
+    glob.magic = SET_MAGIC;
+    glob.octave = 0;
+    glob.ble_off = 0;
+    glob.sel = 0;
+    glob.print = 0;
+    glob.user = 0;
+    glob.idx = 0;
+}
+
+static void settings_load(void)          /* the saved settings and the scene they name, or the defaults */
+{
+    int i;
+    for (i = 0; i < NUSER; i++) {
+        char head[4 + LC_NAME];
+        user_name[i][0] = 0;
+        if (plat_store_head(OBJ_SCENE0 + (uint32_t)i, head, sizeof head) == (int)sizeof head) {
+            uint32_t m = (uint32_t)(uint8_t)head[0] | (uint32_t)(uint8_t)head[1] << 8 | (uint32_t)(uint8_t)head[2] << 16 | (uint32_t)(uint8_t)head[3] << 24;
+            if (m == LC_SCENE_MAGIC) {
+                int k;
+                user_used |= 1u << i;
+                for (k = 0; k < LC_NAME; k++)
+                    user_name[i][k] = head[4 + k];
+                user_name[i][LC_NAME - 1] = 0;
+            }
+        }
+    }
+    if (plat_store_load(OBJ_SETTINGS, &glob, sizeof glob) != (int)sizeof glob || !glob_valid())
+        settings_defaults();
+    sel_now = glob.sel;
+    print_now = glob.print;
+    lc_stem_set(&scene, glob.print >= 2 ? glob.print - 2 : -1);
+    scene_select(glob.user && (user_used >> glob.idx & 1u) ? LC_NFACTORY + glob.idx : glob.user ? 0 : glob.idx);
 }
 
 void app_init(void)
@@ -305,6 +373,12 @@ static struct {
     uint8_t key_n[NKEYS];                /* how many notes the key started (a chord), and which */
     uint8_t key_notes[NKEYS][4];
     uint8_t cursor;                      /* the step the sequencer pages edit */
+    uint8_t spage;                       /* the sequencer shows steps 1 to 16 (0) or 17 to 32 (1) */
+    int8_t held_step;                    /* the step key held, or -1; a key played meanwhile sets its note */
+    int8_t held_key;                     /* which key that is */
+    uint8_t step_noted;                  /* a note was set while it was held: its release does not toggle */
+    uint8_t menu;                        /* the EDIT menu's highlighted entry */
+    uint32_t warn_until;                 /* a warning about unsaved changes is waiting for a second turn */
     uint8_t rec, play;                   /* REC armed; PLAY asked for */
     uint8_t last_note;                   /* the note a rest becomes when the NOTE knob first turns */
     int32_t turns[NE];                   /* detents since boot, per encoder */
@@ -320,6 +394,14 @@ static struct {
     uint8_t page, sub;                   /* the page of knobs, and which of a button's pages */
     uint8_t redraw;
 } ui;
+
+static void ui_scene_loaded(void)        /* a scene came in: the editing places go back to its start */
+{
+    ui.cursor = 0;
+    ui.spage = 0;
+    ui.warn_until = 0;
+    ui.redraw = 1;
+}
 
 static void text_cat(char *d, const char *s)
 {
@@ -406,10 +488,10 @@ static void speak(void)
     if (ann_on() && ann_where()) {
         t[0] = 0;
         text_cat(t, APP_NAME ". CHANNEL ");
-        int_text(set.sel + 1, n);
+        int_text(glob.sel + 1, n);
         text_cat(t, n);
         text_cat(t, ". LEVEL ");
-        int_text(set.level[set.sel], n);
+        int_text(set.level[glob.sel], n);
         text_cat(t, n);
         ann_say(t, 0, ANN_NOW);
     }
@@ -418,51 +500,56 @@ static void speak(void)
 
 static void octave_step(int32_t d)
 {
-    int32_t o = clamp(set.octave + d, -2, 2);
+    int32_t o = clamp(glob.octave + d, -2, 2);
     char t[4];
-    if (o == set.octave)
+    if (o == glob.octave)
         return;
-    set.octave = (int8_t)o;
+    glob.octave = (int8_t)o;
     set_dirty = 1;
     trans_text(o, t);
     app_say("OCTAVE", t);
 }
 
-int lc_ble_off(void) { return set.ble_off; }
+int lc_ble_off(void) { return glob.ble_off; }
 
 /* Bluetooth off or on (kept with the settings, so it stays so at the next power-on) */
 static void ble_set(int off)
 {
-    set.ble_off = (uint8_t)off;
+    glob.ble_off = (uint8_t)off;
     set_dirty = 1;
-    plat_ble_enable(!set.ble_off);
-    app_say("BLUETOOTH", set.ble_off ? "OFF" : "ON");
+    plat_ble_enable(!glob.ble_off);
+    app_say("BLUETOOTH", glob.ble_off ? "OFF" : "ON");
 }
 
 static void select_channel(int c)
 {
     char t[8];
-    if (c == set.sel)
+    if (c == glob.sel)
         return;
-    set.sel = (uint8_t)c;
+    glob.sel = (uint8_t)c;
     sel_now = c;
     set_dirty = 1;
     channel_text(c, t);
     app_say(t, lc_core_of(c) ? "CORE 1" : "CORE 0");
 }
 
-/* the pages of four knobs: a page button opens them, pressing it again steps through its pages */
-enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_SEQ1, PG_SEQ2, PG_GLO, PG_SCALE, PG_CHORD, PG_FX1, PG_FX2, PG_ENG0,
-       NPG = PG_ENG0 + 5 };
+/* the pages of four knobs: a page button opens them, pressing it again steps through its pages. EDIT opens a menu of
+ * what to edit; HOME goes back to the decks */
+enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_MENU, PG_SEQV, PG_STEP, PG_LOCK, PG_SCENES, PG_GLO,
+       PG_SCALE, PG_CHORD, PG_FX1, PG_FX2, PG_ENG0, NPG = PG_ENG0 + 5 };
 #define NOP 255u
-static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO", "STEP", "PATTERN", "SCENE", "SCALE", "CHORD", "EFFECTS", "EFFECTS 2",
+#define NMENU 5
+static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO", "EDIT", "SEQUENCE", "STEP",
+                                           "LOCK", "SCENES", "SETTINGS", "SCALE", "CHORD", "EFFECTS", "EFFECTS 2",
                                            "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
+static int is_seq_page(int p) { return p >= PG_SEQV && p <= PG_LOCK; }
+static int is_custom(int p) { return p >= PG_MENU && p < PG_ENG0; }
 static int page_id(int page, int k)      /* the parameter on a page's knob, or NOP */
 {
     static const uint8_t F[5][4] = {{0, 0, 0, 0}, {P_CUTOFF, P_RESO, P_FENV, P_FTYPE}, {P_KEYTRK, NOP, NOP, NOP},
                                     {P_AA, P_AD, P_AS, P_AR}, {P_FA, P_FD, P_FS, P_FR}};
     int n;
-    if (page == PG_HOME || (page >= PG_SEQ1 && page < PG_ENG0))
+    if (page == PG_HOME || is_custom(page))
         return NOP;
     if (page == PG_LFO) {
         static const uint8_t L[4] = {P_LRATE, P_LDEPTH, P_LSHAPE, P_LDEST};
@@ -470,16 +557,14 @@ static int page_id(int page, int k)      /* the parameter on a page's knob, or N
     }
     if (page < PG_LFO)
         return F[page][k];
-    if (page < PG_ENG0)
-        return NOP;
     n = (page - PG_ENG0) * 4 + k;
-    return n < ENGINES[set.eng[set.sel]].nparam ? P_E0 + n : (int)NOP;
+    return n < ENGINES[set.eng[glob.sel]].nparam ? P_E0 + n : (int)NOP;
 }
-static int eng_pages(void) { return (ENGINES[set.eng[set.sel]].nparam + 3) / 4; }
+static int eng_pages(void) { return (ENGINES[set.eng[glob.sel]].nparam + 3) / 4; }
 
 static void param_text(int id, int v, char *t)   /* a parameter's value as the card shows it */
 {
-    const param_def *d = param_def_of(set.eng[set.sel], id);
+    const param_def *d = param_def_of(set.eng[glob.sel], id);
     t[0] = 0;
     if (d->kind == SPK_ENUM)
         text_cat(t, d->labels[v]);
@@ -506,20 +591,26 @@ static void param_step(int c, int id, int32_t e)
 static const char *const PRINT_NAME[6] = {"OFF", "MIX", "STEM 1", "STEM 2", "STEM 3", "STEM 4"};
 static const char *const BARS_NAME[3] = {"1 BAR", "2 BARS", "4 BARS"};
 static const char *const ROOT_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+static const char *const MENU_NAME[NMENU] = {"INSTRUMENT", "SEQUENCE", "SCENE", "EFFECTS", "KEYS"};
+static const uint8_t MENU_FIRST[NMENU] = {PG_ENG0, PG_SEQV, PG_SCENES, PG_FX1, PG_SCALE};
 
 static seq_pat *cur_pat(int c) { return &seq.song.trk[c].pat[seq.song.trk[c].cur]; }
-static seq_step *cur_step(int c) { return &cur_pat(c)->s[ui.cursor]; }
+static int bars_index(void) { return seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2; }
+static seq_step *cur_step(int c)
+{
+    seq_pat *p = cur_pat(c);
+    return &p->s[ui.cursor < p->length ? ui.cursor : p->length - 1];
+}
 
 static void note_text(int n, char *t)    /* a note's name and octave, or a dash for a rest */
 {
-    static const char *const N[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     char o[6];
     t[0] = 0;
     if (!n) {
         text_cat(t, "--");
         return;
     }
-    text_cat(t, N[n % 12]);
+    text_cat(t, ROOT_NAME[n % 12]);
     int_text(n / 12 - 1, o);
     text_cat(t, o);
 }
@@ -532,7 +623,7 @@ static void lock_text(const seq_step *st, int which, char *t)    /* a step's loc
     else if (which)
         int_text(st->lock_val, t);
     else
-        text_cat(t, param_def_of(set.eng[set.sel], st->lock_id)->name);
+        text_cat(t, param_def_of(set.eng[glob.sel], st->lock_id)->name);
 }
 
 static int lock_next(int c, int id, int d)   /* the next parameter a lock may hold on this channel's engine; SEQ_NONE at both ends */
@@ -544,224 +635,19 @@ static int lock_next(int c, int id, int d)   /* the next parameter a lock may ho
     return i < LC_NCOMMON ? i : P_E0 + i - LC_NCOMMON;
 }
 
-static void seq_knob(int k, int32_t e)   /* the pages of the sequencer, the scene, the scale and the chords */
+static void slot_text(int slot, char *t)     /* F3 or U2 */
 {
-    int c = set.sel;
-    seq_pat *pt = cur_pat(c);
-    seq_step *st;
-    char t[16];
-    if (ui.cursor >= pt->length)
-        ui.cursor = (uint8_t)(pt->length - 1);
-    st = cur_step(c);
-    if (ui.page == PG_FX1 || ui.page == PG_FX2) {
-        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
-        const fx_def *d = &FX_PARAMS[id];
-        int32_t v = clamp((int32_t)set.fx[c][id] + (d->max > 10 ? 2 : 1) * e, 0, d->max);
-        if (v == set.fx[c][id])
-            return;
-        set.fx[c][id] = (uint8_t)v;
-        lc_fx_set(&scene, c, id, (int)v);
-        if (d->labels)
-            app_say(d->name, d->labels[v]);
-        else {
-            int_text(v, t);
-            app_say(d->name, t);
-        }
-        set_dirty = 1;
-        return;
-    }
-    if (ui.page == PG_SEQ1) {
-        if (k == 0) {
-            ui.cursor = (uint8_t)clamp((int32_t)ui.cursor + e, 0, pt->length - 1);
-            int_text(ui.cursor + 1, t);
-            app_say("STEP", t);
-            return;
-        }
-        if (k == 1) {
-            int n = st->note;
-            if (!n && e > 0)
-                n = ui.last_note;
-            else
-                n += (int)e;
-            n = (int)clamp(n, 0, 127);
-            st->note = (uint8_t)n;
-            if (n)
-                ui.last_note = (uint8_t)n;
-            note_text(n, t);
-            app_say("NOTE", t);
-        } else if (k == 2) {
-            st->vel = (uint8_t)clamp((int32_t)st->vel + 4 * e, 1, 127);
-            int_text(st->vel, t);
-            app_say("VELOCITY", t);
-        } else {
-            st->len = (uint8_t)clamp((int32_t)st->len + e, 1, 64);
-            int_text(st->len, t);
-            app_say("GATE", t);
-        }
-    } else if (ui.page == PG_SEQ2) {
-        if (k == 0) {
-            int id = lock_next(c, st->lock_id, e < 0 ? -1 : 1);
-            if (st->lock_id == SEQ_NONE && e < 0)
-                id = SEQ_NONE;
-            st->lock_id = (uint8_t)id;
-            if (id != SEQ_NONE)
-                st->lock_val = set.p[c][id];
-            lock_text(st, 0, t);
-            app_say("LOCK", t);
-        } else if (k == 1) {
-            if (st->lock_id != SEQ_NONE) {
-                st->lock_val = (uint8_t)clamp((int32_t)st->lock_val + e, 0, param_def_of(set.eng[c], st->lock_id)->max);
-                int_text(st->lock_val, t);
-                app_say("LOCKED", t);
-            }
-        } else if (k == 2) {
-            seq.song.trk[c].cur = (uint8_t)clamp((int32_t)seq.song.trk[c].cur + e, 0, SEQ_PATS - 1);
-            t[0] = (char)('A' + seq.song.trk[c].cur);
-            t[1] = 0;
-            app_say("PATTERN", t);
-        } else {
-            pt->length = (uint8_t)clamp((int32_t)pt->length + e, 1, SEQ_STEPS);
-            int_text(pt->length, t);
-            app_say("STEPS", t);
-        }
-    } else if (ui.page == PG_GLO) {
-        if (k == 0) {
-            seq.song.bpm = (uint8_t)clamp((int32_t)seq.song.bpm + e, 60, 200);
-            tempo_apply();
-            int_text(seq.song.bpm, t);
-            app_say("TEMPO", t);
-        } else if (k == 1) {
-            int b = seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2;
-            b = (int)clamp(b + e, 0, 2);
-            seq.song.bars = (uint8_t)(1 << b);
-            app_say("LOOP", BARS_NAME[b]);
-        } else if (k == 2) {
-            set.print = (uint8_t)clamp((int32_t)set.print + e, 0, 5);
-            print_now = set.print;
-            lc_stem_set(&scene, set.print >= 2 ? set.print - 2 : -1);
-            app_say("PRINT", PRINT_NAME[set.print]);
-        } else {
-            ble_set((int)clamp((int32_t)set.ble_off - e, 0, 1));
-        }
-    } else if (ui.page == PG_SCALE) {
-        if (k == 0) {
-            seq.song.scale = (uint8_t)clamp((int32_t)seq.song.scale + e, 0, SC_N - 1);
-            app_say("SCALE", SEQ_SCALE_NAME[seq.song.scale]);
-        } else if (k == 1) {
-            seq.song.root = (uint8_t)clamp((int32_t)seq.song.root + e, 0, 11);
-            app_say("ROOT", ROOT_NAME[seq.song.root]);
-        }
-    } else if (ui.page == PG_CHORD) {
-        if (k == 0) {
-            seq.song.trk[c].chord = (uint8_t)clamp((int32_t)seq.song.trk[c].chord + e, 0, CH_N - 1);
-            app_say("CHORD", SEQ_CHORD_NAME[seq.song.trk[c].chord]);
-        }
-    }
-    set_dirty = 1;
+    char n[4];
+    t[0] = slot < LC_NFACTORY ? 'F' : 'U';
+    t[1] = 0;
+    int_text(slot < LC_NFACTORY ? slot + 1 : slot - LC_NFACTORY + 1, n);
+    text_cat(t, n);
 }
 
-static void seq_card(int k, char *label, char *value, int32_t *fill)   /* what a sequencer page shows on knob k */
+static void home_knob(int k, int32_t e)  /* the home page's four: LEVEL, PAN, TRANS, VOICES */
 {
-    int c = set.sel;
-    const seq_pat *pt = cur_pat(c);
-    const seq_step *st = &pt->s[ui.cursor < pt->length ? ui.cursor : 0];
-    label[0] = value[0] = 0;
-    *fill = 0;
-    text_cat(label, "-");
-    if (ui.page == PG_FX1 || ui.page == PG_FX2) {
-        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
-        const fx_def *d = &FX_PARAMS[id];
-        label[0] = 0;
-        text_cat(label, d->name);
-        if (d->labels)
-            text_cat(value, d->labels[set.fx[c][id]]);
-        else
-            int_text(set.fx[c][id], value);
-        *fill = set.fx[c][id] * 46 / d->max;
-    } else if (ui.page == PG_SEQ1) {
-        static const char *const L[4] = {"STEP", "NOTE", "VEL", "GATE"};
-        label[0] = 0;
-        text_cat(label, L[k]);
-        if (k == 0) {
-            int_text(ui.cursor + 1, value);
-            *fill = ui.cursor * 46 / (pt->length > 1 ? pt->length - 1 : 1);
-        } else if (k == 1) {
-            note_text(st->note, value);
-            *fill = st->note * 46 / 127;
-        } else if (k == 2) {
-            int_text(st->vel, value);
-            *fill = st->vel * 46 / 127;
-        } else {
-            int_text(st->len, value);
-            *fill = st->len * 46 / 64;
-        }
-    } else if (ui.page == PG_SEQ2) {
-        static const char *const L[4] = {"LOCK", "LVAL", "PAT", "STEPS"};
-        label[0] = 0;
-        text_cat(label, L[k]);
-        if (k == 0) {
-            lock_text(st, 0, value);
-        } else if (k == 1) {
-            lock_text(st, 1, value);
-            if (st->lock_id != SEQ_NONE)
-                *fill = st->lock_val * 46 / param_def_of(set.eng[c], st->lock_id)->max;
-        } else if (k == 2) {
-            value[0] = (char)('A' + seq.song.trk[c].cur);
-            value[1] = 0;
-            *fill = (seq.song.trk[c].cur + 1) * 46 / SEQ_PATS;
-        } else {
-            int_text(pt->length, value);
-            *fill = pt->length * 46 / SEQ_STEPS;
-        }
-    } else if (ui.page == PG_GLO) {
-        static const char *const L[4] = {"TEMPO", "LOOP", "PRINT", "BLE"};
-        label[0] = 0;
-        text_cat(label, L[k]);
-        if (k == 0) {
-            int_text(seq.song.bpm, value);
-            *fill = (seq.song.bpm - 60) * 46 / 140;
-        } else if (k == 1) {
-            text_cat(value, BARS_NAME[seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2]);
-        } else if (k == 2) {
-            text_cat(value, PRINT_NAME[set.print]);
-        } else {
-            text_cat(value, set.ble_off ? "OFF" : "ON");
-        }
-    } else if (ui.page == PG_SCALE) {
-        label[0] = 0;
-        if (k == 0) {
-            text_cat(label, "SCALE");
-            text_cat(value, SEQ_SCALE_NAME[seq.song.scale]);
-        } else if (k == 1) {
-            text_cat(label, "ROOT");
-            text_cat(value, ROOT_NAME[seq.song.root]);
-        } else {
-            text_cat(label, "-");
-        }
-    } else {
-        label[0] = 0;
-        if (k == 0) {
-            text_cat(label, "CHORD");
-            text_cat(value, SEQ_CHORD_NAME[seq.song.trk[c].chord]);
-        } else {
-            text_cat(label, "-");
-        }
-    }
-}
-
-static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the selected channel */
-{
-    int c = set.sel;
+    int c = glob.sel;
     char t[12];
-    if (ui.page >= PG_SEQ1 && ui.page < PG_ENG0) {
-        seq_knob(k, e);
-        return;
-    }
-    if (ui.page != PG_HOME) {
-        if (page_id(ui.page, k) != (int)NOP)
-            param_step(c, page_id(ui.page, k), e);
-        return;
-    }
     if (k == 0) {
         set.level[c] = (uint8_t)clamp((int32_t)set.level[c] + 2 * e, 0, 100);
         int_text(set.level[c], t);
@@ -783,6 +669,441 @@ static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the
     set_dirty = 1;
 }
 
+static void home_card(int k, char *label, char *value, int32_t *fill)
+{
+    int c = glob.sel;
+    label[0] = value[0] = 0;
+    if (k == 0) {
+        text_cat(label, "LEVEL");
+        int_text(set.level[c], value);
+        *fill = set.level[c] * 46 / 100;
+    } else if (k == 1) {
+        text_cat(label, "PAN");
+        pan_text(set.pan[c], value);
+        *fill = (int32_t)set.pan[c] * 46 / 100;
+    } else if (k == 2) {
+        text_cat(label, "TRANS");
+        trans_text(set.trans[c], value);
+        *fill = ((int32_t)set.trans[c] + 24) * 46 / 48;
+    } else {
+        text_cat(label, "VOICES");
+        int_text(set.cap[c], value);
+        *fill = (int32_t)set.cap[c] * 46 / LC_CAP_MAX;
+    }
+}
+
+static void pat_knob(int c, int32_t e)   /* the pattern that plays, A to D */
+{
+    char t[2];
+    seq.song.trk[c].cur = (uint8_t)clamp((int32_t)seq.song.trk[c].cur + e, 0, SEQ_PATS - 1);
+    t[0] = (char)('A' + seq.song.trk[c].cur);
+    t[1] = 0;
+    ui.spage = 0;
+    app_say("PATTERN", t);
+}
+
+static void steps_knob(int c, int32_t e) /* how many steps the pattern has */
+{
+    seq_pat *pt = cur_pat(c);
+    char t[8];
+    pt->length = (uint8_t)clamp((int32_t)pt->length + e, 1, SEQ_STEPS);
+    if (ui.spage && pt->length <= 16)
+        ui.spage = 0;
+    int_text(pt->length, t);
+    app_say("STEPS", t);
+}
+
+static void pattern_blank(seq_pat *pt)
+{
+    int i;
+    for (i = 0; i < SEQ_STEPS; i++) {
+        pt->s[i].note = 0;
+        pt->s[i].vel = 100;
+        pt->s[i].len = 4;
+        pt->s[i].lock_id = SEQ_NONE;
+        pt->s[i].lock_val = 0;
+    }
+}
+
+static void pattern_action(int c, int32_t e)     /* up: empty the pattern; down: copy the one before it over it */
+{
+    seq_trk *t = &seq.song.trk[c];
+    if (e > 0) {
+        pattern_blank(&t->pat[t->cur]);
+        app_say("PATTERN", "CLEARED");
+    } else {
+        t->pat[t->cur] = t->pat[(t->cur + SEQ_PATS - 1) % SEQ_PATS];
+        app_say("PATTERN", "COPIED");
+    }
+}
+
+static void scene_say(void)
+{
+    char t[LC_NAME + 4];
+    slot_text(cur_slot, t);
+    text_cat(t, " ");
+    text_cat(t, set.name);
+    app_say("SCENE", t);
+}
+
+static void scene_turn(int32_t e)        /* the next or last scene in the list; the one that was loaded is replaced */
+{
+    int n = (int)clamp((int32_t)cur_slot + e, 0, NSLOT - 1);
+    if (n == cur_slot)
+        return;
+    if (set_dirty && plat_ms() >= ui.warn_until) {
+        ui.warn_until = plat_ms() + 3000u;
+        app_say("UNSAVED", "TURN AGAIN");
+        return;
+    }
+    scene_select(n);
+    scene_say();
+}
+
+static void scene_save(void)             /* SAVE: the scene into the player's place chosen on the scene page */
+{
+    lc_scene_data *d = &tmp;
+    int i;
+    char t[4];
+    scene_pack(d);
+    if (plat_store_save(OBJ_SCENE0 + (uint32_t)save_to, d, sizeof *d) != 0) {
+        app_say("SAVE", "FAILED");
+        return;
+    }
+    user_used |= 1u << save_to;
+    for (i = 0; i < LC_NAME; i++)
+        user_name[save_to][i] = d->name[i];
+    cur_slot = LC_NFACTORY + save_to;
+    glob.user = 1;
+    glob.idx = (uint8_t)save_to;
+    glob.magic = SET_MAGIC;
+    if (plat_store_save(OBJ_SETTINGS, &glob, sizeof glob) != 0) {
+        app_say("SAVE", "FAILED");
+        return;
+    }
+    set_dirty = 0;
+    ui.warn_until = 0;
+    slot_text(cur_slot, t);
+    app_say("SAVED", t);
+}
+
+static void seq_knob(int k, int32_t e)   /* the pages that are not a patch: the menu, the sequencer, the scene, keys and effects */
+{
+    int c = glob.sel;
+    seq_pat *pt = cur_pat(c);
+    seq_step *st;
+    char t[16];
+    if (ui.cursor >= pt->length)
+        ui.cursor = (uint8_t)(pt->length - 1);
+    st = cur_step(c);
+    if (ui.page == PG_MENU) {
+        if (k == 0) {
+            ui.menu = (uint8_t)clamp((int32_t)ui.menu + e, 0, NMENU - 1);
+            app_say("EDIT", MENU_NAME[ui.menu]);
+        } else {
+            home_knob(k - 1, e);
+        }
+        return;
+    }
+    if (ui.page == PG_FX1 || ui.page == PG_FX2) {
+        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
+        const fx_def *d = &FX_PARAMS[id];
+        int32_t v = clamp((int32_t)set.fx[c][id] + (d->max > 10 ? 2 : 1) * e, 0, d->max);
+        if (v == set.fx[c][id])
+            return;
+        set.fx[c][id] = (uint8_t)v;
+        lc_fx_set(&scene, c, id, (int)v);
+        if (d->labels)
+            app_say(d->name, d->labels[v]);
+        else {
+            int_text(v, t);
+            app_say(d->name, t);
+        }
+        set_dirty = 1;
+        return;
+    }
+    if (ui.page == PG_SEQV) {
+        if (k == 0) {
+            pat_knob(c, e);
+        } else if (k == 1) {
+            steps_knob(c, e);
+        } else if (k == 2) {
+            ui.spage = (uint8_t)(pt->length > 16 ? clamp((int32_t)ui.spage + e, 0, 1) : 0);
+            int_text(ui.spage + 1, t);
+            app_say("PAGE", t);
+            return;
+        } else {
+            pattern_action(c, e);
+        }
+    } else if (ui.page == PG_STEP) {
+        if (k == 0) {
+            int n = st->note;
+            if (!n && e > 0)
+                n = ui.last_note;
+            else
+                n += (int)e;
+            n = (int)clamp(n, 0, 127);
+            st->note = (uint8_t)n;
+            if (n)
+                ui.last_note = (uint8_t)n;
+            note_text(n, t);
+            app_say("NOTE", t);
+        } else if (k == 1) {
+            st->vel = (uint8_t)clamp((int32_t)st->vel + 4 * e, 1, 127);
+            int_text(st->vel, t);
+            app_say("VELOCITY", t);
+        } else if (k == 2) {
+            st->len = (uint8_t)clamp((int32_t)st->len + e, 1, 64);
+            int_text(st->len, t);
+            app_say("GATE", t);
+        } else {
+            ui.cursor = (uint8_t)clamp((int32_t)ui.cursor + e, 0, pt->length - 1);
+            ui.spage = ui.cursor >= 16 ? 1 : 0;
+            int_text(ui.cursor + 1, t);
+            app_say("STEP", t);
+            return;
+        }
+    } else if (ui.page == PG_LOCK) {
+        if (k == 0) {
+            int id = lock_next(c, st->lock_id, e < 0 ? -1 : 1);
+            if (st->lock_id == SEQ_NONE && e < 0)
+                id = SEQ_NONE;
+            st->lock_id = (uint8_t)id;
+            if (id != SEQ_NONE)
+                st->lock_val = set.p[c][id];
+            lock_text(st, 0, t);
+            app_say("LOCK", t);
+        } else if (k == 1) {
+            if (st->lock_id != SEQ_NONE) {
+                st->lock_val = (uint8_t)clamp((int32_t)st->lock_val + e, 0, param_def_of(set.eng[c], st->lock_id)->max);
+                int_text(st->lock_val, t);
+                app_say("LOCKED", t);
+            }
+        } else if (k == 2) {
+            pat_knob(c, e);
+        } else {
+            steps_knob(c, e);
+        }
+    } else if (ui.page == PG_SCENES) {
+        if (k == 0) {
+            scene_turn(e);
+            return;
+        } else if (k == 1) {
+            save_to = (int)clamp(save_to + e, 0, NUSER - 1);
+            slot_text(LC_NFACTORY + save_to, t);
+            app_say("SAVE TO", t);
+            return;
+        } else if (k == 2) {
+            seq.song.bpm = (uint8_t)clamp((int32_t)seq.song.bpm + e, 60, 200);
+            tempo_apply();
+            int_text(seq.song.bpm, t);
+            app_say("TEMPO", t);
+        } else {
+            int b = (int)clamp(bars_index() + e, 0, 2);
+            seq.song.bars = (uint8_t)(1 << b);
+            app_say("LOOP", BARS_NAME[b]);
+        }
+    } else if (ui.page == PG_GLO) {
+        if (k == 0) {
+            seq.song.bpm = (uint8_t)clamp((int32_t)seq.song.bpm + e, 60, 200);
+            tempo_apply();
+            int_text(seq.song.bpm, t);
+            app_say("TEMPO", t);
+        } else if (k == 1) {
+            int b = (int)clamp(bars_index() + e, 0, 2);
+            seq.song.bars = (uint8_t)(1 << b);
+            app_say("LOOP", BARS_NAME[b]);
+        } else if (k == 2) {
+            glob.print = (uint8_t)clamp((int32_t)glob.print + e, 0, 5);
+            print_now = glob.print;
+            lc_stem_set(&scene, glob.print >= 2 ? glob.print - 2 : -1);
+            app_say("PRINT", PRINT_NAME[glob.print]);
+        } else {
+            ble_set((int)clamp((int32_t)glob.ble_off - e, 0, 1));
+        }
+    } else if (ui.page == PG_SCALE) {
+        if (k == 0) {
+            seq.song.scale = (uint8_t)clamp((int32_t)seq.song.scale + e, 0, SC_N - 1);
+            app_say("SCALE", SEQ_SCALE_NAME[seq.song.scale]);
+        } else if (k == 1) {
+            seq.song.root = (uint8_t)clamp((int32_t)seq.song.root + e, 0, 11);
+            app_say("ROOT", ROOT_NAME[seq.song.root]);
+        } else if (k == 2) {
+            home_knob(2, e);
+        } else {
+            octave_step(e);
+            return;
+        }
+    } else if (ui.page == PG_CHORD) {
+        if (k == 0) {
+            seq.song.trk[c].chord = (uint8_t)clamp((int32_t)seq.song.trk[c].chord + e, 0, CH_N - 1);
+            app_say("CHORD", SEQ_CHORD_NAME[seq.song.trk[c].chord]);
+        } else if (k == 1) {
+            home_knob(3, e);
+        } else if (k == 2) {
+            pat_knob(c, e);
+        } else {
+            steps_knob(c, e);
+        }
+    }
+    set_dirty = 1;
+}
+
+static void knob_card(int k, char *label, char *value, int32_t *fill)   /* what a custom page shows on knob k */
+{
+    int c = glob.sel;
+    const seq_pat *pt = cur_pat(c);
+    const seq_step *st = &pt->s[ui.cursor < pt->length ? ui.cursor : 0];
+    char pl[2], junk[12];
+    label[0] = value[0] = 0;
+    *fill = 0;
+    text_cat(label, "-");
+    pl[0] = (char)('A' + seq.song.trk[c].cur);
+    pl[1] = 0;
+    if (ui.page == PG_MENU) {
+        if (k == 0) {
+            label[0] = 0;
+            text_cat(label, "EDIT");
+            text_cat(value, MENU_NAME[ui.menu]);
+            *fill = (ui.menu + 1) * 46 / NMENU;
+        } else {
+            home_card(k - 1, label, value, fill);
+        }
+    } else if (ui.page == PG_FX1 || ui.page == PG_FX2) {
+        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
+        const fx_def *d = &FX_PARAMS[id];
+        label[0] = 0;
+        text_cat(label, d->name);
+        if (d->labels)
+            text_cat(value, d->labels[set.fx[c][id]]);
+        else
+            int_text(set.fx[c][id], value);
+        *fill = set.fx[c][id] * 46 / d->max;
+    } else if (ui.page == PG_SEQV) {
+        static const char *const L[4] = {"PAT", "STEPS", "PAGE", "CLR/CPY"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            text_cat(value, pl);
+            *fill = (seq.song.trk[c].cur + 1) * 46 / SEQ_PATS;
+        } else if (k == 1) {
+            int_text(pt->length, value);
+            *fill = pt->length * 46 / SEQ_STEPS;
+        } else if (k == 2) {
+            int_text(ui.spage + 1, value);
+            *fill = pt->length > 16 ? (ui.spage + 1) * 23 : 0;
+        } else {
+            text_cat(value, "+/-");
+        }
+    } else if (ui.page == PG_STEP) {
+        static const char *const L[4] = {"NOTE", "VEL", "GATE", "STEP"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            note_text(st->note, value);
+            *fill = st->note * 46 / 127;
+        } else if (k == 1) {
+            int_text(st->vel, value);
+            *fill = st->vel * 46 / 127;
+        } else if (k == 2) {
+            int_text(st->len, value);
+            *fill = st->len * 46 / 64;
+        } else {
+            int_text(ui.cursor + 1, value);
+            *fill = ui.cursor * 46 / (pt->length > 1 ? pt->length - 1 : 1);
+        }
+    } else if (ui.page == PG_LOCK) {
+        static const char *const L[4] = {"LOCK", "LVAL", "PAT", "STEPS"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            lock_text(st, 0, value);
+        } else if (k == 1) {
+            lock_text(st, 1, value);
+            if (st->lock_id != SEQ_NONE)
+                *fill = st->lock_val * 46 / param_def_of(set.eng[c], st->lock_id)->max;
+        } else if (k == 2) {
+            text_cat(value, pl);
+            *fill = (seq.song.trk[c].cur + 1) * 46 / SEQ_PATS;
+        } else {
+            int_text(pt->length, value);
+            *fill = pt->length * 46 / SEQ_STEPS;
+        }
+    } else if (ui.page == PG_SCENES) {
+        static const char *const L[4] = {"SCENE", "SAVE TO", "TEMPO", "LOOP"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            slot_text(cur_slot, value);
+            *fill = (cur_slot + 1) * 46 / NSLOT;
+        } else if (k == 1) {
+            slot_text(LC_NFACTORY + save_to, value);
+            *fill = (save_to + 1) * 46 / NUSER;
+        } else if (k == 2) {
+            int_text(seq.song.bpm, value);
+            *fill = (seq.song.bpm - 60) * 46 / 140;
+        } else {
+            text_cat(value, BARS_NAME[bars_index()]);
+        }
+    } else if (ui.page == PG_GLO) {
+        static const char *const L[4] = {"TEMPO", "LOOP", "PRINT", "BLE"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            int_text(seq.song.bpm, value);
+            *fill = (seq.song.bpm - 60) * 46 / 140;
+        } else if (k == 1) {
+            text_cat(value, BARS_NAME[bars_index()]);
+        } else if (k == 2) {
+            text_cat(value, PRINT_NAME[glob.print]);
+        } else {
+            text_cat(value, glob.ble_off ? "OFF" : "ON");
+        }
+    } else if (ui.page == PG_SCALE) {
+        static const char *const L[4] = {"SCALE", "ROOT", "TRANS", "OCT"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0)
+            text_cat(value, SEQ_SCALE_NAME[seq.song.scale]);
+        else if (k == 1)
+            text_cat(value, ROOT_NAME[seq.song.root]);
+        else if (k == 2)
+            home_card(2, junk, value, fill);
+        else
+            trans_text(glob.octave, value);
+    } else {
+        static const char *const L[4] = {"CHORD", "VOICES", "PAT", "STEPS"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            text_cat(value, SEQ_CHORD_NAME[seq.song.trk[c].chord]);
+        } else if (k == 1) {
+            home_card(3, junk, value, fill);
+        } else if (k == 2) {
+            text_cat(value, pl);
+            *fill = (seq.song.trk[c].cur + 1) * 46 / SEQ_PATS;
+        } else {
+            int_text(pt->length, value);
+            *fill = pt->length * 46 / SEQ_STEPS;
+        }
+    }
+}
+
+static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the selected channel */
+{
+    int c = glob.sel;
+    if (is_custom(ui.page)) {
+        seq_knob(k, e);
+        return;
+    }
+    if (ui.page != PG_HOME) {
+        if (page_id(ui.page, k) != (int)NOP)
+            param_step(c, page_id(ui.page, k), e);
+        return;
+    }
+    home_knob(k, e);
+}
+
 static void page_show(int page)
 {
     ui.page = (uint8_t)page;
@@ -791,23 +1112,39 @@ static void page_show(int page)
         char t[12];
         t[0] = 0;
         text_cat(t, PAGE_NAME[page]);
-        app_say(ENGINES[set.eng[set.sel]].name, t);
+        app_say(ENGINES[set.eng[glob.sel]].name, t);
     } else {
         app_say(PAGE_NAME[page], "");
     }
 }
 
-static void page_edit(void)              /* EDIT: the engine's pages, then the filter's, then round again */
+static int next_page(int p)              /* the page EDIT goes to from here: on through the group, then the menu */
 {
     int n = eng_pages();
-    if (ui.page >= PG_ENG0 && ui.page - PG_ENG0 + 1 < n)
-        page_show(ui.page + 1);
-    else if (ui.page >= PG_ENG0)
-        page_show(PG_FILTER);
-    else if (ui.page == PG_FILTER)
-        page_show(PG_FILT2);
+    if (p >= PG_ENG0)
+        return p - PG_ENG0 + 1 < n ? p + 1 : PG_FILTER;
+    switch (p) {
+    case PG_FILTER: return PG_FILT2;
+    case PG_FILT2: return PG_AENV;
+    case PG_AENV: return PG_FENV;
+    case PG_FENV: return PG_LFO;
+    case PG_SEQV: return PG_STEP;
+    case PG_STEP: return PG_LOCK;
+    case PG_SCENES: return PG_GLO;
+    case PG_SCALE: return PG_CHORD;
+    case PG_FX1: return PG_FX2;
+    default: return PG_MENU;
+    }
+}
+
+static void page_edit(void)              /* EDIT: the menu of what to edit; in a group, the next page of it */
+{
+    if (ui.page == PG_HOME)
+        page_show(PG_MENU);
+    else if (ui.page == PG_MENU)
+        page_show(MENU_FIRST[ui.menu]);
     else
-        page_show(PG_ENG0);
+        page_show(next_page(ui.page));
 }
 
 static void preset_load(int c, int n)    /* a preset into a channel, and with it the preset's engine */
@@ -825,7 +1162,7 @@ static void preset_load(int c, int n)    /* a preset into a channel, and with it
 
 static void preset_step(int32_t e)       /* PRESET: the next patch of the engine, for the selected channel */
 {
-    int c = set.sel, n = set.preset[c];
+    int c = glob.sel, n = set.preset[c];
     for (; e != 0; e += e < 0 ? 1 : -1)
         n = preset_next(set.eng[c], n, e < 0 ? -1 : 1);
     preset_load(c, n);
@@ -834,7 +1171,7 @@ static void preset_step(int32_t e)       /* PRESET: the next patch of the engine
 
 static void engine_step(int32_t e)       /* ALGORITHM: the next engine, on its first preset */
 {
-    int c = set.sel, g = (int)set.eng[c] + (e < 0 ? -1 : 1);
+    int c = glob.sel, g = (int)set.eng[c] + (e < 0 ? -1 : 1);
     if (g < 0 || g >= LC_NENGINES)
         return;
     preset_load(c, preset_first(g));
@@ -850,7 +1187,7 @@ static void transport_toggle(void)
     } else {
         req = 1;
         ui.play = 1;
-        app_say("PLAY", set.print ? "PRE-ROLL" : "");
+        app_say("PLAY", glob.print ? "PRE-ROLL" : "");
     }
 }
 
@@ -862,13 +1199,143 @@ static void rec_toggle(void)
 
 static void mute_toggle(void)
 {
-    int c = set.sel;
+    int c = glob.sel;
     char t[8];
     set.mute[c] = (uint8_t)!set.mute[c];
     channel_apply(c);
     set_dirty = 1;
     channel_text(c, t);
     app_say(t, set.mute[c] ? "MUTED" : "ON");
+}
+
+/* the sixteen white keys along the bottom are the steps on the sequencer pages: key k's place among the white keys, or -1 */
+static int white_index(uint32_t k)
+{
+    static const uint8_t WHITE[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};   /* from C */
+    uint32_t i;
+    int n = 0;
+    for (i = 0; i < k; i++)
+        n += WHITE[(53u + i) % 12u];
+    return WHITE[(53u + k) % 12u] ? n : -1;
+}
+
+static int white_key(int wi)             /* the key that is the wi'th white key */
+{
+    uint32_t k;
+    for (k = 0; k < NKEYS; k++)
+        if (white_index(k) == wi)
+            return (int)k;
+    return -1;
+}
+
+static void key_sound(uint32_t k, uint32_t v, int32_t played)    /* the key plays the selected channel, chords and scale applied */
+{
+    int c = glob.sel, n, i, out[4];
+    ui.key_ch[k] = (uint8_t)c;
+    n = seq_expand(&seq, out, c, (int)clamp(played + set.trans[c], 0, 127));
+    ui.key_n[k] = (uint8_t)n;
+    for (i = 0; i < n; i++) {
+        ui.key_notes[k][i] = (uint8_t)out[i];
+        ev_push(c, out[i], v ? v : 1u);
+        plat_midi_send(0x09u | (0x90u | (uint32_t)c) << 8 | (uint32_t)out[i] << 16 | v << 24, TO_USB | TO_BLE);
+    }
+}
+
+static void key_down(uint32_t k)
+{
+    int c = glob.sel, wi = white_index(k);
+    uint32_t v = touch_vel(k);
+    int32_t played = clamp(53 + (int32_t)k + 12 * glob.octave, 0, 127);
+    ui.vel[k] = (uint8_t)v;
+    if (is_seq_page(ui.page)) {
+        seq_pat *pt = cur_pat(c);
+        if (ui.held_step < 0 && wi >= 0) {   /* a step key: held, it waits for a note; tapped, it toggles the step */
+            int step = ui.spage * 16 + wi;
+            if (step < pt->length) {
+                ui.held_step = (int8_t)step;
+                ui.held_key = (int8_t)k;
+                ui.step_noted = 0;
+                ui.cursor = (uint8_t)step;
+                ui.key_n[k] = 0;
+            }
+            return;
+        }
+        if (ui.held_step >= 0) {             /* another key while a step is held: its note goes into the step */
+            seq_step *st = &pt->s[ui.held_step];
+            st->note = (uint8_t)played;
+            st->vel = (uint8_t)(v ? v : 100);
+            ui.last_note = (uint8_t)played;
+            ui.step_noted = 1;
+            set_dirty = 1;
+        }
+        key_sound(k, v, played);
+        return;
+    }
+    key_sound(k, v, played);
+    if (ui.rec) {                            /* into the pattern: at the playhead, or at the cursor when stopped */
+        int vel = v ? (int)v : 100;
+        if (seq.playing) {
+            seq_write(&seq, c, seq_nearest_step(&seq, c), (int)played, vel, 4);
+        } else {
+            seq_write(&seq, c, ui.cursor, (int)played, vel, 4);
+            ui.cursor = (uint8_t)((ui.cursor + 1) % cur_pat(c)->length);
+        }
+        ui.last_note = (uint8_t)played;
+        set_dirty = 1;
+        ui.redraw = 1;
+    }
+}
+
+static void key_up(uint32_t k)
+{
+    uint32_t i;
+    if (ui.held_step >= 0 && (int)k == ui.held_key) {
+        seq_step *st = &cur_pat(glob.sel)->s[ui.held_step];
+        if (!ui.step_noted && is_seq_page(ui.page)) {
+            if (st->note)
+                st->note = 0;
+            else
+                st->note = ui.last_note ? ui.last_note : (uint8_t)(60 + seq.song.root);
+            set_dirty = 1;
+        }
+        ui.held_step = -1;
+        ui.held_key = -1;
+        ui.redraw = 1;
+        return;
+    }
+    for (i = 0; i < ui.key_n[k]; i++) {
+        ev_push(ui.key_ch[k], ui.key_notes[k][i], 0);
+        plat_midi_send(0x08u | (0x80u | (uint32_t)ui.key_ch[k]) << 8 | (uint32_t)ui.key_notes[k][i] << 16,
+                       TO_USB | TO_BLE);
+    }
+    ui.key_n[k] = 0;
+}
+
+static uint32_t key_lights(uint32_t keys)    /* on the sequencer pages the white keys show the steps: lit where there is a note */
+{
+    uint32_t lit = keys;
+    const seq_pat *pt;
+    int i, ph = -1;
+    if (!is_seq_page(ui.page))
+        return lit;
+    pt = cur_pat(glob.sel);
+    for (i = 0; i < 16; i++)
+        lit &= ~(1u << white_key(i));
+    if (seq.playing)
+        ph = (int)((uint32_t)seq.step % (uint32_t)seq_loop_steps(&seq.song) % pt->length);
+    for (i = 0; i < 16; i++) {
+        int step = ui.spage * 16 + i, on;
+        if (step >= pt->length)
+            continue;
+        on = pt->s[step].note != 0;
+        if (step == ph)
+            on = !on;                        /* the playhead flips its step: off on a note, on on a rest */
+        if (step == ui.held_step)
+            on = 1;
+        if (on)
+            lit |= 1u << white_key(i);
+    }
+    return lit;
 }
 
 static void input(void)
@@ -878,41 +1345,11 @@ static void input(void)
     touch_poll();                            /* the sensed keys' presses, velocities and pressure */
     keys = touch_keys();
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
-        uint32_t bit = 1u << k, v;
-        if ((keys & bit) && !(ui.keys & bit)) {
-            int c = set.sel, n, i, out[4];
-            int32_t played = clamp(53 + (int32_t)k + 12 * set.octave, 0, 127);
-            v = touch_vel(k);
-            ui.vel[k] = (uint8_t)v;
-            ui.key_ch[k] = (uint8_t)c;
-            n = seq_expand(&seq, out, c, (int)clamp(played + set.trans[c], 0, 127));
-            ui.key_n[k] = (uint8_t)n;
-            for (i = 0; i < n; i++) {
-                ui.key_notes[k][i] = (uint8_t)out[i];
-                ev_push(c, out[i], v ? v : 1u);
-                plat_midi_send(0x09u | (0x90u | (uint32_t)c) << 8 | (uint32_t)out[i] << 16 | v << 24, TO_USB | TO_BLE);
-            }
-            if (ui.rec) {                        /* into the pattern: at the playhead, or at the cursor when stopped */
-                int vel = v ? (int)v : 100;
-                if (seq.playing) {
-                    seq_write(&seq, c, seq_nearest_step(&seq, c), (int)played, vel, 4);
-                } else {
-                    seq_write(&seq, c, ui.cursor, (int)played, vel, 4);
-                    ui.cursor = (uint8_t)((ui.cursor + 1) % cur_pat(c)->length);
-                }
-                ui.last_note = (uint8_t)played;
-                set_dirty = 1;
-                ui.redraw = 1;
-            }
-        } else if (!(keys & bit) && (ui.keys & bit)) {
-            uint32_t i;
-            for (i = 0; i < ui.key_n[k]; i++) {
-                ev_push(ui.key_ch[k], ui.key_notes[k][i], 0);
-                plat_midi_send(0x08u | (0x80u | (uint32_t)ui.key_ch[k]) << 8 | (uint32_t)ui.key_notes[k][i] << 16,
-                               TO_USB | TO_BLE);
-            }
-            ui.key_n[k] = 0;
-        }
+        uint32_t bit = 1u << k;
+        if ((keys & bit) && !(ui.keys & bit))
+            key_down(k);
+        else if (!(keys & bit) && (ui.keys & bit))
+            key_up(k);
     }
     for (k = 0; k < NB; k++) {               /* a button pressed: its name, and what it does here */
         uint32_t bit = 1u << k;
@@ -936,9 +1373,9 @@ static void input(void)
         else if (k == B_FX)
             page_show(ui.page == PG_FX1 ? PG_FX2 : PG_FX1);
         else if (k == B_SEQ)
-            page_show(ui.page == PG_SEQ1 ? PG_SEQ2 : PG_SEQ1);
+            page_show(is_seq_page(ui.page) ? next_page(ui.page) == PG_MENU ? PG_SEQV : next_page(ui.page) : PG_SEQV);
         else if (k == B_GLO)
-            page_show(PG_GLO);
+            page_show(ui.page == PG_SCENES ? PG_GLO : PG_SCENES);
         else if (k == B_SEL)
             page_show(PG_SCALE);
         else if (k == B_ARP)
@@ -947,17 +1384,10 @@ static void input(void)
             transport_toggle();
         else if (k == B_REC)
             rec_toggle();
-        else if (k == B_SAVE) {
-            set.song = seq.song;
-            if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
-                set_dirty = 0;
-                app_say("SAVED", "");
-            } else {
-                app_say("SAVE", "FAILED");
-            }
-        } else {
+        else if (k == B_SAVE)
+            scene_save();
+        else
             app_say("BUTTON", BTN_NAME[k]);
-        }
     }
     for (k = 0; k < NE; k++) {               /* an encoder turned */
         char t[12];
@@ -967,7 +1397,7 @@ static void input(void)
         ui.turned_at[k] = plat_ms();
         ui.redraw = 1;
         if (k == EN_SELECT) {
-            select_channel((int)clamp((int32_t)set.sel + e, 0, LC_CHANNELS - 1));
+            select_channel((int)clamp((int32_t)glob.sel + e, 0, LC_CHANNELS - 1));
         } else if (k >= EN_K1 && k <= EN_K4) {
             knob((int)(k - EN_K1), e);
         } else if (k == EN_PRESET) {
@@ -984,8 +1414,8 @@ static void input(void)
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);                            /* the unlit buttons glow, readable in the dark */
-    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u) | (set.mute[set.sel] ? 1u << B_HOME : 0u) |
-                       (seq.playing ? 1u << B_PLAY : 0u) | (ui.rec ? 1u << B_REC : 0u), keys);
+    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u) | (set.mute[glob.sel] ? 1u << B_HOME : 0u) |
+                       (seq.playing ? 1u << B_PLAY : 0u) | (ui.rec ? 1u << B_REC : 0u), key_lights(keys));
 }
 
 void app_input_only(void) { input(); }
@@ -1075,7 +1505,7 @@ static void lline(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)   
  * pivot is (50, 7), and its tip rests at (51, 24) or lies on the record at (34, 13) */
 static void draw_cell(int c)
 {
-    const int sel = c == set.sel, mute = set.mute[c];
+    const int sel = c == glob.sel, mute = set.mute[c];
     const uint16_t col = CH_COL[c], edge = sel ? col : PLINTH_DK;
     const int32_t col_x = 2 + (c & 1) * 118, row_y = 30 + (c >> 1) * 78;
     const float sa = fm_sinf(ui.ang[c]), ca = fm_cosf(ui.ang[c]);
@@ -1128,7 +1558,7 @@ static void draw_cell(int c)
             uint16_t dc = pt->s[i].note ? col : shade(PLINTH, 9);
             if (i == ph)
                 dc = C_WHITE;
-            else if (sel && (ui.page == PG_SEQ1 || ui.page == PG_SEQ2) && i == ui.cursor)
+            else if (sel && is_seq_page(ui.page) && i == ui.cursor)
                 dc = C_HI;
             lpx(rx, ry, dc);
         }
@@ -1180,19 +1610,121 @@ static void card(int k, const char *label, const char *value, int32_t fill)   /*
     int lit = ui.turned_at[EN_K1 + k] && plat_ms() - ui.turned_at[EN_K1 + k] < 300u;
     cv_rect(x, 1, 56, 49, CARD_BG);
     cv_rect(x + 1, 0, 54, 1, CARD_BG);
-    cv_rect(x, 1, 56, 2, lit ? C_WHITE : CH_COL[set.sel]);
-    px_text(x + 5, 7, 2, label, lit ? C_WHITE : shade(CH_COL[set.sel], 11));
+    cv_rect(x, 1, 56, 2, lit ? C_WHITE : CH_COL[glob.sel]);
+    px_text(x + 5, 7, 2, label, lit ? C_WHITE : shade(CH_COL[glob.sel], 11));
     cv_text(x + 5, 21, &FONT_B, value, C_WHITE);
     cv_rect(x + 5, 42, 46, 3, BG);
     if (fill > 0)
-        cv_rect(x + 5, 42, fill, 3, CH_COL[set.sel]);
+        cv_rect(x + 5, 42, fill, 3, CH_COL[glob.sel]);
+}
+
+/* the sequencer view: a row for each channel's pattern, a column for each of 16 steps, the page of 16 chosen by PAGE.
+ * A step with a note is a bar as tall as its pitch; the playhead's column is lit and the step being edited outlined */
+static void draw_grid(void)
+{
+    int c, i, band;
+    int loop = (int)seq_loop_steps(&seq.song);
+    for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
+    cv_begin(240, 78, BG);
+    cv_oy = -78 * band;
+    for (c = 0; c < LC_CHANNELS; c++) {
+        const seq_pat *pt = &seq.song.trk[c].pat[seq.song.trk[c].cur];
+        const uint16_t col = CH_COL[c];
+        const int32_t y0 = c * 39;
+        char t[2];
+        int ph = seq.playing ? seq.step % loop % pt->length : -1;
+        cv_rect(0, y0, 240, 37, c == glob.sel ? CARD_BG : PLINTH_DK);
+        t[0] = (char)('1' + c);
+        t[1] = 0;
+        px_text(5, y0 + 5, 2, t, col);
+        t[0] = (char)('A' + seq.song.trk[c].cur);
+        px_text(5, y0 + 21, 2, t, c == glob.sel ? C_WHITE : TAG);
+        for (i = 0; i < 16; i++) {
+            const int step = ui.spage * 16 + i;
+            const int32_t x = 21 + i * 13;
+            int n;
+            if (step >= pt->length) {
+                cv_rect(x + 3, y0 + 33, 5, 2, PLINTH_DK);
+                continue;
+            }
+            n = pt->s[step].note;
+            if (step == ph)
+                cv_rect(x - 1, y0 + 1, 13, 35, shade(col, 5));
+            if (n) {
+                int32_t h = 4 + (clamp(n, 24, 96) - 24) * 26 / 72;
+                cv_rect(x + 1, y0 + 34 - h, 9, h, shade(col, 8 + (uint32_t)pt->s[step].vel * 8u / 127u));
+            } else {
+                cv_rect(x + 3, y0 + 32, 5, 3, shade(PLINTH, 10));
+            }
+            if (c == glob.sel && step == ui.cursor) {
+                cv_rect(x - 1, y0 + 1, 13, 1, C_HI);
+                cv_rect(x - 1, y0 + 35, 13, 1, C_HI);
+                cv_rect(x - 1, y0 + 1, 1, 35, C_HI);
+                cv_rect(x + 11, y0 + 1, 1, 35, C_HI);
+            }
+        }
+    }
+    cv_blit(0, 30 + 78 * (uint32_t)band);
+    }
+    ui.cell_at[0] = plat_ms();
+}
+
+/* the scene list: seven places round the loaded scene, the factory scenes first, then the player's */
+static void draw_scenes(void)
+{
+    int first = clamp(cur_slot - 3, 0, NSLOT - 7), r, band;
+    for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
+    cv_begin(240, 78, BG);
+    cv_oy = -78 * band;
+    for (r = 0; r < 7; r++) {
+        const int slot = first + r;
+        const int32_t y = r * 22;
+        const int on = slot == cur_slot, user = slot >= LC_NFACTORY, u = slot - LC_NFACTORY;
+        char t[8];
+        const char *name = !user ? lc_factory_name(slot) : (user_used >> u & 1u) ? user_name[u] : "EMPTY";
+        uint16_t col = on ? CH_COL[glob.sel] : user && !(user_used >> u & 1u) ? shade(TAG, 9) : TAG;
+        if (on)
+            cv_rect(0, y, 240, 20, CARD_BG);
+        slot_text(slot, t);
+        px_text(8, y + 5, 2, t, col);
+        px_text(46, y + 5, 2, name, on ? C_WHITE : col);
+        if (user && u == save_to)
+            px_text(196, y + 7, 1, "SAVE TO", C_HI);
+        if (on && set_dirty)
+            px_text(196, y + 13, 1, "EDITED", C_HI);
+    }
+    cv_blit(0, 30 + 78 * (uint32_t)band);
+    }
+}
+
+/* the EDIT menu: what to edit, with a hint of what is in each */
+static void draw_menu(void)
+{
+    static const char *const HINT[NMENU] = {"ENGINE FILTER ENVELOPES LFO", "PATTERNS STEPS NOTES LOCKS",
+                                            "SCENES LOAD SAVE TEMPO PRINT", "DRIVE TONE DELAY REVERB", "SCALE ROOT CHORD"};
+    int r, band;
+    for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
+    cv_begin(240, 78, BG);
+    cv_oy = -78 * band;
+    for (r = 0; r < NMENU; r++) {
+        const int32_t y = r * 31;
+        const int on = r == ui.menu;
+        if (on) {
+            cv_rect(0, y, 240, 29, CARD_BG);
+            cv_rect(0, y, 4, 29, CH_COL[glob.sel]);
+        }
+        px_text(14, y + 3, 3, MENU_NAME[r], on ? C_WHITE : shade(CH_COL[glob.sel], 11));
+        px_text(14, y + 21, 1, HINT[r], on ? C_HI : TAG);
+    }
+    cv_blit(0, 30 + 78 * (uint32_t)band);
+    }
 }
 
 static void draw(void)
 {
     char t[24], v[12];
     int32_t x, i;
-    int c = set.sel;
+    int c = glob.sel;
     uint32_t now = plat_ms();
     /* the header: the name in pixels and the colours of the channels, each core's load, or a message for a moment */
     cv_begin(240, 28, BG);
@@ -1243,25 +1775,33 @@ static void draw(void)
         }
     }
     if (now >= ui.msg_until) {               /* the transport, the tempo and what is being printed */
-        t[0] = 0;
+        slot_text(cur_slot, t);
+        text_cat(t, " ");
         int_text(seq.song.bpm, v);
         text_cat(t, v);
         text_cat(t, " BPM ");
-        text_cat(t, BARS_NAME[seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2]);
+        text_cat(t, BARS_NAME[bars_index()]);
         if (seq.playing)
-            text_cat(t, seq.pass == 0 && set.print ? "  PRE-ROLL" : "  PLAY");
-        if (set.print && seq.playing && seq.pass > 0) {
+            text_cat(t, seq.pass == 0 && glob.print ? "  PRE-ROLL" : "  PLAY");
+        if (glob.print && seq.playing && seq.pass > 0) {
             text_cat(t, " PRINT ");
-            text_cat(t, PRINT_NAME[set.print]);
+            text_cat(t, PRINT_NAME[glob.print]);
         }
         if (ui.rec)
             text_cat(t, "  REC");
         px_text(8, 22, 1, t, seq.playing ? C_HI : TAG);
     }
     cv_blit(0, 0);
-    for (c = 0; c < LC_CHANNELS; c++)
-        draw_cell(c);
-    c = set.sel;
+    if (is_seq_page(ui.page))
+        draw_grid();
+    else if (ui.page == PG_SCENES)
+        draw_scenes();
+    else if (ui.page == PG_MENU)
+        draw_menu();
+    else
+        for (c = 0; c < LC_CHANNELS; c++)
+            draw_cell(c);
+    c = glob.sel;
     cv_begin(240, 52, BG);                   /* K1 to K4: the page's four values */
     if (ui.page == PG_HOME) {
         int_text(set.level[c], v);
@@ -1272,11 +1812,11 @@ static void draw(void)
         card(2, "TRANS", v, ((int32_t)set.trans[c] + 24) * 46 / 48);
         int_text(set.cap[c], v);
         card(3, "VOICES", v, (int32_t)set.cap[c] * 46 / LC_CAP_MAX);
-    } else if (ui.page >= PG_SEQ1 && ui.page < PG_ENG0) {
+    } else if (is_custom(ui.page)) {
         for (i = 0; i < 4; i++) {
             char lab[12];
             int32_t fill;
-            seq_card((int)i, lab, v, &fill);
+            knob_card((int)i, lab, v, &fill);
             card((int)i, lab, v, fill);
         }
     } else {
@@ -1298,6 +1838,7 @@ void app_ui_init(void)
     touch_on(1);                             /* velocity and pressure: the keys' readings on */
     lcd_fill(0, 0, 240, 240, BG);
     ui.page = PG_HOME;
+    ui.held_step = ui.held_key = -1;
     ui.redraw = 1;
 }
 
@@ -1340,6 +1881,8 @@ void app_frame(void)
     }
     stepped = seq.playing ? seq.step != last_step : last_step != -1;
     last_step = seq.playing ? seq.step : -1;
+    if (stepped && is_seq_page(ui.page))
+        ui.redraw = 1;                       /* the playhead moves along the grid and the white keys */
     {                                        /* the decks: records turn, arms swing, bars jump */
         uint32_t dt = now - ui.anim_at;
         int moving[LC_CHANNELS];
@@ -1365,9 +1908,10 @@ void app_frame(void)
             ui.redraw = 0;
             draw();
         } else {
-            for (i = 0; i < LC_CHANNELS; i++)
-                if (moving[i] && now - ui.cell_at[i] >= 50u)
-                    draw_cell((int)i);
+            if (!is_seq_page(ui.page) && ui.page != PG_SCENES && ui.page != PG_MENU)
+                for (i = 0; i < LC_CHANNELS; i++)
+                    if (moving[i] && now - ui.cell_at[i] >= 50u)
+                        draw_cell((int)i);
         }
     }
 }
@@ -1376,9 +1920,9 @@ void app_frame(void)
 int app_expect(const char *what, int *got)
 {
     if (!strcmp(what, "octave"))
-        *got = set.octave;
+        *got = glob.octave;
     else if (!strcmp(what, "sel"))           /* the selected channel, 0 .. 3 */
-        *got = set.sel;
+        *got = glob.sel;
     else if (!strncmp(what, "level", 5))     /* levelN: channel N's level */
         *got = set.level[atoi(what + 5) % LC_CHANNELS];
     else if (!strncmp(what, "pan", 3))
@@ -1394,7 +1938,7 @@ int app_expect(const char *what, int *got)
     else if (!strncmp(what, "eng", 3))
         *got = set.eng[atoi(what + 3) % LC_CHANNELS];
     else if (!strncmp(what, "p", 1) && what[1] >= '0' && what[1] <= '9')   /* pN: the selected channel's parameter N */
-        *got = set.p[set.sel][atoi(what + 1) % LC_NP];
+        *got = set.p[glob.sel][atoi(what + 1) % LC_NP];
     else if (!strncmp(what, "cap", 3))
         *got = set.cap[atoi(what + 3) % LC_CHANNELS];
     else if (!strncmp(what, "preset", 6))
@@ -1412,33 +1956,52 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "pass"))
         *got = (int)seq.pass;
     else if (!strcmp(what, "print"))
-        *got = set.print;
+        *got = glob.print;
+    else if (!strcmp(what, "slot"))          /* the loaded scene's place in the list */
+        *got = cur_slot;
+    else if (!strcmp(what, "used"))          /* the player's scenes saved, as a bit for each */
+        *got = (int)user_used;
+    else if (!strcmp(what, "saveto"))
+        *got = save_to;
+    else if (!strcmp(what, "spage"))
+        *got = ui.spage;
+    else if (!strcmp(what, "menu"))
+        *got = ui.menu;
+    else if (!strcmp(what, "held"))
+        *got = ui.held_step;
+    else if (!strcmp(what, "notes0"))        /* the notes in the selected channel's pattern */
+    {
+        int i, n = 0;
+        for (i = 0; i < SEQ_STEPS; i++)
+            n += cur_pat(glob.sel)->s[i].note != 0;
+        *got = n;
+    }
     else if (!strcmp(what, "cursor"))
         *got = ui.cursor;
     else if (!strcmp(what, "stepnote"))
-        *got = cur_step(set.sel)->note;
+        *got = cur_step(glob.sel)->note;
     else if (!strcmp(what, "stepvel"))
-        *got = cur_step(set.sel)->vel;
+        *got = cur_step(glob.sel)->vel;
     else if (!strcmp(what, "steplen"))
-        *got = cur_step(set.sel)->len;
+        *got = cur_step(glob.sel)->len;
     else if (!strcmp(what, "lock"))
-        *got = cur_step(set.sel)->lock_id;
+        *got = cur_step(glob.sel)->lock_id;
     else if (!strcmp(what, "lockval"))
-        *got = cur_step(set.sel)->lock_val;
+        *got = cur_step(glob.sel)->lock_val;
     else if (!strcmp(what, "pat"))
-        *got = seq.song.trk[set.sel].cur;
+        *got = seq.song.trk[glob.sel].cur;
     else if (!strcmp(what, "plen"))
-        *got = cur_pat(set.sel)->length;
+        *got = cur_pat(glob.sel)->length;
     else if (!strcmp(what, "scale"))
         *got = seq.song.scale;
     else if (!strcmp(what, "root"))
         *got = seq.song.root;
     else if (!strcmp(what, "chord"))
-        *got = seq.song.trk[set.sel].chord;
+        *got = seq.song.trk[glob.sel].chord;
     else if (!strncmp(what, "fx", 2))        /* fxN: the selected channel's effect setting N */
-        *got = set.fx[set.sel][atoi(what + 2) % FX_NP];
+        *got = set.fx[glob.sel][atoi(what + 2) % FX_NP];
     else if (!strcmp(what, "ble"))
-        *got = !set.ble_off;
+        *got = !glob.ble_off;
     else if (!strcmp(what, "cores"))         /* 1: the second core runs */
         *got = two_cores;
     else if (!strcmp(what, "dirty"))

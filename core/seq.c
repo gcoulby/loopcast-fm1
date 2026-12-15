@@ -109,6 +109,27 @@ void seq_song_default(seq_song *s)
     s->root = 0;
 }
 
+int seq_song_valid(const seq_song *g)
+{
+    int c, p, i;
+    if (g->bpm < 60 || g->bpm > 200 || (g->bars != 1 && g->bars != 2 && g->bars != 4) || g->scale >= SC_N || g->root > 11)
+        return 0;
+    for (c = 0; c < LC_CHANNELS; c++) {
+        if (g->trk[c].cur >= SEQ_PATS || g->trk[c].chord >= CH_N)
+            return 0;
+        for (p = 0; p < SEQ_PATS; p++) {
+            const seq_pat *pt = &g->trk[c].pat[p];
+            if (pt->length < 1 || pt->length > SEQ_STEPS)
+                return 0;
+            for (i = 0; i < SEQ_STEPS; i++)
+                if (pt->s[i].note > 127 || pt->s[i].vel < 1 || pt->s[i].vel > 127 || pt->s[i].len < 1 || pt->s[i].len > 64 ||
+                    (pt->s[i].lock_id >= LC_NP && pt->s[i].lock_id != SEQ_NONE))
+                    return 0;
+        }
+    }
+    return 1;
+}
+
 void seq_init(seq_t *q)
 {
     int c;

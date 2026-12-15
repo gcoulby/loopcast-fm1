@@ -60,6 +60,7 @@ typedef struct {
 } seq_t;
 
 void seq_song_default(seq_song *s);                  /* the first loop a new scene holds */
+int seq_song_valid(const seq_song *g);               /* every field in its range */
 void seq_init(seq_t *q);
 int seq_quantize(int note, int scale, int root);     /* the nearest note in the scale (the lower on a tie) */
 int seq_chord(int *out, int note, int chord, int scale, int root);   /* the notes of a chord on note; returns how many */
