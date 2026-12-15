@@ -13,6 +13,7 @@
 
 #define SET_MAGIC 0x4C435035u            /* "LCP5": the global settings; another magic loads defaults */
 #define NUSER 16                         /* scenes the player keeps */
+#define NMENU 4                         /* the parts of the EDIT menu */
 #define NSLOT (LC_NFACTORY + NUSER)      /* a scene's place in the list: the factory scenes, then the player's */
 
 typedef struct {                         /* kept apart from the scenes */
@@ -385,9 +386,9 @@ static struct {
     int8_t held_key;                     /* which key that is */
     uint8_t step_was;                    /* the held step was already the one being edited */
     uint8_t step_noted;                  /* a note was set while it was held: its release does not toggle */
-    uint8_t edit;                        /* EDIT: 0 not editing, 1 choosing what to edit, 2 choosing a section of it */
+    uint8_t edit;                        /* EDIT's depth: 0 not editing, 1 the menu, 2 a list inside a part, 3 a page of knobs or the preset list */
     uint8_t menu;                        /* what is being edited: the EDIT menu's highlighted entry */
-    uint8_t sec[3];                      /* the section last open in each part of the menu */
+    uint8_t sec[NMENU];                  /* the item last open in each part of the menu */
     uint32_t pend_until;                 /* a pattern action is waiting for a second turn to confirm it */
     int8_t pend;                         /* which action: 1 clear, -1 copy the pattern before */
     uint32_t warn_until;                 /* a warning about unsaved changes is waiting for a second turn */
@@ -550,12 +551,11 @@ static void select_channel(int c)
 enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_MENU, PG_SEQV, PG_STEP, PG_LOCK, PG_SCENES, PG_GLO,
        PG_SCALE, PG_CHORD, PG_FXD, PG_FXM, PG_FXL, PG_FXR, PG_PRESET, PG_OUT, PG_ENG0, NPG = PG_ENG0 + 5 };
 #define NOP 255u
-#define NMENU 3
 static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO", "EDIT", "SEQUENCE", "STEP",
                                            "LOCK", "SCENES", "SETTINGS", "SCALE", "ARP", "DRIVE", "MOD", "DELAY", "REVERB",
                                            "PRESET", "OUTPUT", "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
 static int is_seq_page(int p) { return p >= PG_SEQV && p <= PG_LOCK; }
-static int draws_list(void) { return ui.page == PG_PRESET || (ui.edit == 2 && ui.menu == 0); }   /* the area is a list, not the decks */
+static int draws_list(void) { return ui.page == PG_PRESET || (ui.page == PG_MENU && ui.edit == 2); }   /* the area is a list, not the decks */
 static int is_custom(int p) { return p >= PG_MENU && p < PG_ENG0; }
 static int page_id(int page, int k)      /* the parameter on a page's knob, or NOP */
 {
@@ -604,29 +604,27 @@ static void param_step(int c, int id, int32_t e)
 static const char *const PRINT_NAME[6] = {"OFF", "MIX", "STEM 1", "STEM 2", "STEM 3", "STEM 4"};
 static const char *const BARS_NAME[3] = {"1 BAR", "2 BARS", "4 BARS"};
 static const char *const ROOT_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-static const char *const MENU_NAME[NMENU] = {"INSTRUMENT", "SEQUENCE", "SCENE"};
+static const char *const MENU_NAME[NMENU] = {"PRESET", "SOUND", "EFFECTS", "OUTPUT"};
 
-/* what each part of the EDIT menu holds: a list of sections, each a page of four knobs. The instrument's list runs
- * preset, the engine's pages, filter, envelopes, LFO, the four effects, then the output */
+/* EDIT is a tree: the menu (PRESET, SOUND, EFFECTS, OUTPUT); for SOUND and EFFECTS a list of what is in it; then the page
+ * of knobs, or for PRESET the list of presets, which is the leaf. ui.edit is the depth: 1 menu, 2 list, 3 leaf */
+static int cat_leaf(int cat) { return cat == 0 || cat == 3; }   /* PRESET and OUTPUT have no list of their own */
 static int sec_count(int cat)
 {
-    return cat == 0 ? 1 + eng_pages() + 10 : cat == 1 ? 4 : 3;
+    return cat == 1 ? eng_pages() + 5 : cat == 2 ? 4 : 1;
 }
 static int sec_page(int cat, int i)
 {
-    static const uint8_t INS[10] = {PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_FXD, PG_FXM, PG_FXL, PG_FXR, PG_OUT};
-    static const uint8_t SEQ[4] = {PG_STEP, PG_SEQV, PG_LOCK, PG_CHORD};
-    static const uint8_t SCN[3] = {PG_SCENES, PG_GLO, PG_SCALE};
-    if (cat == 1)
-        return SEQ[i];
-    if (cat == 2)
-        return SCN[i];
-    if (i == 0)
+    static const uint8_t SND[5] = {PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO};
+    if (cat == 0)
         return PG_PRESET;
-    if (i <= eng_pages())
-        return PG_ENG0 + i - 1;
-    return INS[i - 1 - eng_pages()];
+    if (cat == 3)
+        return PG_OUT;
+    if (cat == 2)
+        return PG_FXD + i;
+    return i < eng_pages() ? PG_ENG0 + i : SND[i - eng_pages()];
 }
+
 static int is_fx_page(int p) { return p >= PG_FXD && p <= PG_FXR; }
 
 static seq_pat *cur_pat(int c) { return &seq.song.trk[c].pat[seq.song.trk[c].cur]; }
@@ -852,18 +850,17 @@ static void scene_save(void)             /* SAVE: the scene into the player's pl
 static void preset_step(int32_t e);
 static void engine_step(int32_t e);
 static void page_show(int page);
+static void edit_back(void);
 
-static void edit_nav(int32_t e)          /* SELECT while editing: through the menu, or through the sections of one part of it */
+static void edit_nav(int32_t e)          /* SELECT in the menu or a list: the highlight moves, and the page shown is the new place */
 {
     if (ui.edit == 2) {
-        int s = (int)clamp((int32_t)ui.sec[ui.menu] + e, 0, sec_count(ui.menu) - 1);
-        ui.sec[ui.menu] = (uint8_t)s;
-        page_show(sec_page(ui.menu, s));
+        ui.sec[ui.menu] = (uint8_t)clamp((int32_t)ui.sec[ui.menu] + e, 0, sec_count(ui.menu) - 1);
     } else {
         ui.menu = (uint8_t)clamp((int32_t)ui.menu + e, 0, NMENU - 1);
         app_say("EDIT", MENU_NAME[ui.menu]);
-        ui.redraw = 1;
     }
+    ui.redraw = 1;
 }
 
 static void seq_knob(int k, int32_t e)   /* the pages that are not a patch: the menu, the sequencer, the scene, keys and effects */
@@ -1233,27 +1230,46 @@ static void page_show(int page)
     }
 }
 
-static void page_edit(void)              /* EDIT: the menu of what to edit; then a part of it and its sections; then back */
+static void edit_back(void)              /* OCT-: one step back up the tree; from the menu, out to the decks */
 {
-    if (ui.edit == 1) {
-        ui.edit = 2;
-        if (ui.sec[ui.menu] >= sec_count(ui.menu))
-            ui.sec[ui.menu] = 0;
-        page_show(sec_page(ui.menu, ui.sec[ui.menu]));
-    } else {
+    if (ui.edit == 3)
+        ui.edit = cat_leaf(ui.menu) ? 1 : 2;
+    else if (ui.edit == 2)
         ui.edit = 1;
-        page_show(PG_MENU);
+    else {
+        ui.edit = 0;
+        page_show(PG_HOME);
+        return;
     }
+    page_show(PG_MENU);
 }
 
-static void page_edit_start(void)        /* EDIT from anywhere else opens the menu */
+static void edit_enter(void)             /* EDIT or OCT+: one step deeper; on a page of knobs, one step back */
 {
-    if (ui.edit)
-        page_edit();
-    else {
-        ui.edit = 1;
-        page_show(PG_MENU);
+    if (ui.edit == 3) {
+        edit_back();
+        return;
     }
+    if (ui.sec[ui.menu] >= sec_count(ui.menu))
+        ui.sec[ui.menu] = 0;
+    if (ui.edit == 1 && !cat_leaf(ui.menu)) {
+        ui.edit = 2;
+        ui.redraw = 1;
+        app_say(MENU_NAME[ui.menu], "");
+        return;
+    }
+    ui.edit = 3;
+    page_show(sec_page(ui.menu, ui.sec[ui.menu]));
+}
+
+static void edit_open(void)              /* EDIT from anywhere else: the menu */
+{
+    if (ui.edit) {
+        edit_enter();
+        return;
+    }
+    ui.edit = 1;
+    page_show(PG_MENU);
 }
 
 static void page_go(int page)            /* a page button: the page, and the menu is left */
@@ -1473,7 +1489,11 @@ static void input(void)
         uint32_t bit = 1u << k;
         if (!(btn & bit) || (ui.btn & bit))
             continue;
-        if (k == B_OCTDN)
+        if (k == B_OCTDN && ui.edit)
+            edit_back();
+        else if (k == B_OCTUP && ui.edit)
+            edit_enter();
+        else if (k == B_OCTDN)
             octave_step(-1);
         else if (k == B_OCTUP)
             octave_step(1);
@@ -1483,7 +1503,7 @@ static void input(void)
             else
                 page_go(PG_HOME);
         } else if (k == B_EDIT)
-            page_edit_start();
+            edit_open();
         else if (k == B_ENV)
             page_go(ui.page == PG_AENV ? PG_FENV : PG_AENV);
         else if (k == B_LFO)
@@ -1514,8 +1534,10 @@ static void input(void)
         ui.turns[k] += e;
         ui.turned_at[k] = plat_ms();
         ui.redraw = 1;
-        if (k == EN_SELECT && ui.edit) {
+        if (k == EN_SELECT && ui.edit && ui.edit < 3) {
             edit_nav(e);
+        } else if (k == EN_SELECT && ui.page == PG_PRESET) {
+            preset_step(e);
         } else if (k == EN_SELECT) {
             select_channel((int)clamp((int32_t)glob.sel + e, 0, LC_CHANNELS - 1));
         } else if (k >= EN_K1 && k <= EN_K4) {
@@ -1823,21 +1845,21 @@ static void draw_scenes(void)
 /* the EDIT menu: what to edit, with a hint of what is in each */
 static void draw_menu(void)
 {
-    static const char *const HINT[NMENU] = {"PRESET SOUND FILTER ENVELOPES LFO EFFECTS",
-                                            "NOTES PATTERNS LOCKS ARP", "SCENES TEMPO PRINT SCALE ROOT"};
+    static const char *const HINT[NMENU] = {"TYPES AND PRESETS OF THE INSTRUMENT", "OSCILLATORS FILTER ENVELOPES LFO",
+                                            "DRIVE MOD DELAY REVERB", "LEVEL PAN TRANSPOSE VOICES"};
     int r, band;
     for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
     cv_begin(240, 78, BG);
     cv_oy = -78 * band;
-    for (r = 0; r < NMENU; r++) {   /* each entry is 50 px tall: the three fill the area */
-        const int32_t y = r * 50;
+    for (r = 0; r < NMENU; r++) {               /* each entry is 39 px tall: the four fill the area */
+        const int32_t y = r * 39;
         const int on = r == ui.menu;
         if (on) {
-            cv_rect(0, y, 240, 46, CARD_BG);
-            cv_rect(0, y, 4, 46, CH_COL[glob.sel]);
+            cv_rect(0, y, 240, 37, CARD_BG);
+            cv_rect(0, y, 4, 37, CH_COL[glob.sel]);
         }
-        px_text(14, y + 8, 3, MENU_NAME[r], on ? C_WHITE : shade(CH_COL[glob.sel], 11));
-        px_text(14, y + 30, 1, HINT[r], on ? C_HI : TAG);
+        px_text(14, y + 5, 3, MENU_NAME[r], on ? C_WHITE : shade(CH_COL[glob.sel], 11));
+        px_text(14, y + 27, 1, HINT[r], on ? C_HI : TAG);
     }
     cv_blit(0, 30 + 78 * (uint32_t)band);
     }
@@ -1864,9 +1886,9 @@ static void draw_rows(int count, int cur, const char *(*name)(int, char *))
     }
 }
 
-static const char *sec_name(int i, char *buf)
+static const char *sec_name(int i, char *buf)     /* an item of the open list: an engine page, or one of the effects */
 {
-    const int page = sec_page(0, i);
+    const int page = sec_page(ui.menu, i);
     buf[0] = 0;
     if (page >= PG_ENG0) {
         text_cat(buf, ENGINES[set.eng[glob.sel]].name);
@@ -1877,7 +1899,6 @@ static const char *sec_name(int i, char *buf)
             text_cat(buf, n);
         }
     } else {
-        text_cat(buf, page >= PG_FXD && page <= PG_FXR ? "FX " : "");
         text_cat(buf, PAGE_NAME[page]);
     }
     return buf;
@@ -1967,14 +1988,26 @@ static void draw(void)
         }
         if (ui.rec)
             text_cat(t, "  REC");
-        px_text(8, 22, 1, t, seq.playing ? C_HI : TAG);
+        if (ui.edit) {                       /* where you are in the EDIT tree */
+            t[0] = 0;
+            text_cat(t, "EDIT");
+            if (ui.edit >= 2) {
+                text_cat(t, " > ");
+                text_cat(t, MENU_NAME[ui.menu]);
+            }
+            if (ui.edit == 3 && !cat_leaf(ui.menu)) {
+                text_cat(t, " > ");
+                text_cat(t, ui.page >= PG_ENG0 ? ENGINES[set.eng[glob.sel]].name : PAGE_NAME[ui.page]);
+            }
+        }
+        px_text(8, 22, 1, t, ui.edit || seq.playing ? C_HI : TAG);
     }
     cv_blit(0, 0);
     if (is_seq_page(ui.page))
         draw_grid();
     else if (ui.page == PG_SCENES)
         draw_scenes();
-    else if (ui.page == PG_MENU)
+    else if (ui.page == PG_MENU && ui.edit != 2)
         draw_menu();
     else if (ui.page == PG_PRESET) {
         int i, at = 0;
@@ -1983,8 +2016,8 @@ static void draw(void)
             if (plist[i] == set.preset[glob.sel])
                 at = i;
         draw_rows(plist_n, at, plist_name);
-    } else if (ui.edit == 2 && ui.menu == 0)
-        draw_rows(sec_count(0), ui.sec[0], sec_name);
+    } else if (ui.page == PG_MENU && ui.edit == 2)
+        draw_rows(sec_count(ui.menu), ui.sec[ui.menu], sec_name);
     else
         for (c = 0; c < LC_CHANNELS; c++)
             draw_cell(c);

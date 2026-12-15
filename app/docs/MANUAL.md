@@ -54,7 +54,7 @@ A channel's output sounds the same on its own as it does in the mix. That is wha
 2. **Choose a scene.** Press **GLO** for the scene list. Turn **PRESET** to change genre (LOFI, HIP HOP, AMBIENT, SYNTH, SOUL, MOODY), and **K1** to move through the scenes.
 3. **Choose a channel.** Turn **SELECT**. The frame moves to the next deck.
 4. **Change its sound.** Turn **PRESET** to step through the channel's presets, and **ALGORITHM** to change the engine itself.
-5. **Shape it.** Press **EDIT**. A menu opens: INSTRUMENT, SEQUENCE and SCENE. Turn **SELECT** to choose and press **EDIT** to go in. Now **SELECT** walks through the part's sections, and the four knobs edit the one you are on.
+5. **Shape it.** Press **EDIT**. The menu offers PRESET, SOUND, EFFECTS and OUTPUT. Turn **SELECT** to choose and press **EDIT** (or **OCT+**) to go in; **OCT−** comes back. SOUND and EFFECTS open a list of pages; choose one and go in to get its four knobs.
 6. **Add notes.** Press **SEQ**. The white keys along the bottom are the sixteen steps, and a key is lit where its step has a note. Tap an empty step to give it a note. Hold a step and play any key to give it that note.
 7. **Or play them in.** Press **REC**, then play. The notes land on the steps as the loop runs.
 8. **Mute a channel.** Press **HOME**, then **HOME** again. The tonearm lifts away.
@@ -83,12 +83,12 @@ The screen is a lofi night with four record decks.
 | Control | What it does |
 | --- | --- |
 | Keys | Play the selected channel. The scale lock and the channel's chord mode apply. Harder keys are louder. On the sequence pages the white keys are the steps, unless REC is armed. |
-| SELECT | Picks the channel, 1 to 4. In the EDIT menu it moves through the menu instead. |
+| SELECT | Picks the channel, 1 to 4. In the EDIT menu and its lists it moves the highlight instead, and on the preset list it scrolls the presets. |
 | PRESET | The next or last preset of the channel's engine. On the scene pages it changes genre. |
 | ALGORITHM | The next or last engine, on its first preset. |
 | K1 to K4 | The four values on the current page. |
-| HOME | Back to the decks, from anywhere. On the decks, press it again to mute the channel. |
-| EDIT | Opens the menu. Press it again to go into a part, and again to come back up. |
+| HOME | Back to the decks, from anywhere, leaving EDIT. On the decks, press it again to mute the channel. |
+| EDIT | Opens the menu. Inside it, goes one step in (and back, from a page of knobs). |
 | ENV | The amplitude envelope, then the filter envelope. |
 | LFO | The channel's LFO: RATE, DEPTH, SHAPE and the destination. |
 | FX | The channel's effects: drive, modulation, delay and reverb, one page each. |
@@ -98,23 +98,30 @@ The screen is a lofi night with four record decks.
 | GLO | The scene list, then the settings. |
 | PLAY | Starts the loop from the top, or stops it. It lights while the loop runs. |
 | REC | Arms recording. It lights while armed. |
-| OCT− · OCT+ | The octave, from −2 to +2. |
+| OCT− · OCT+ | The octave, from −2 to +2. In the EDIT menu, back and in. |
 | SAVE | Saves the scene. It lights while there is something to save. |
 | MASTER | The volume of the whole output. |
 
 ### The EDIT menu
 
-| Part | Sections |
-| --- | --- |
-| INSTRUMENT | PRESET (a list of the engine's presets, K1 chooses the engine type), the engine's own pages, FILTER, KEY, AMP ENV, FLT ENV, LFO, the four effects, and OUTPUT (level, pan, transpose and voices). |
-| SEQUENCE | NOTES (the step's note, velocity and gate, and K4 to move the cursor), PATTERN, LOCK and ARP. |
-| SCENE | SCENES, SETTINGS and SCALE. |
+EDIT is a tree, and the second line of the header always says where you are (for example EDIT > SOUND > FILTER).
 
-The shortcut buttons (ENV, LFO, FX, SEQ, SEL, ARP, GLO) go straight to the same pages as live controls and leave the menu. EDIT brings you back to the place you were at.
+| Part | What is inside |
+| --- | --- |
+| PRESET | The list of the instrument's presets. SELECT scrolls it, and K1 chooses the engine type. |
+| SOUND | A list: the engine's own pages, FILTER, KEY, AMP ENV, FLT ENV and LFO. |
+| EFFECTS | A list: DRIVE, MOD, DELAY and REVERB. |
+| OUTPUT | LEVEL, PAN, TRANS and VOICES. |
+
+**SELECT** moves the highlight in the menu and the lists. **EDIT** or **OCT+** goes in, **OCT−** comes back, and **HOME** leaves for the decks. On a page of knobs the four knobs change the values and SELECT picks the channel again.
+
+The shortcut buttons (ENV, LFO, FX, SEQ, SEL, ARP, GLO) go straight to pages as live controls and leave the menu.
 
 ![The EDIT menu](img/menu.png "EDIT: what to edit")
 
-![The instrument's sections, here the first page of an FM engine](img/engine.png "The sections of an instrument")
+![The SOUND list](img/sound.png "SOUND: a list of pages")
+
+![An FM engine's first page](img/engine.png "A page of knobs")
 
 ![The preset list](img/presets.png "PRESET: the engine's presets")
 

@@ -9,7 +9,7 @@ tap PLAY
 wait 2600
 expect playing 1
 shot playing.png
-# an FM electric piano on channel 3: EDIT opens the menu, SELECT walks through the instrument's sections
+# an FM electric piano on channel 3: EDIT opens the menu; PRESET is a list; SOUND has a list of its own
 turn SELECT 2
 wait 100
 expect eng2 1
@@ -21,11 +21,18 @@ tap EDIT
 wait 1000
 expect page 18
 shot presets.png
+tap OCT-
 turn SELECT 1
+tap EDIT
+wait 300
+shot sound.png
+tap EDIT
 wait 600
 expect page 20
 shot engine.png
+tap OCT-
 turn SELECT 3
+tap EDIT
 wait 300
 expect page 1
 shot filter.png

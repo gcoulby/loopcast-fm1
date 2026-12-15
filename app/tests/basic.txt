@@ -42,77 +42,106 @@ expect cap1 6
 turn K4 -2
 wait 30
 expect cap1 4
-# EDIT opens a menu; EDIT again goes into the part chosen; SELECT then walks through its sections, the knobs edit each
+# EDIT is a tree: the menu (PRESET, SOUND, EFFECTS, OUTPUT), a list inside SOUND and EFFECTS, then a page of knobs.
+# SELECT moves in the menu and the lists; EDIT or OCT+ goes in, OCT- comes back, HOME leaves
 tap EDIT
 wait 30
 expect page 6
 expect edit 1
 expect menu 0
-tap EDIT
-wait 30
-expect edit 2
-expect page 18
-turn SELECT 1
-wait 30
-expect sec 1
-expect page 20
-expect p17 45
-turn K1 1
-wait 30
-expect p17 47
-turn SELECT 1
-turn SELECT 1
-turn SELECT 1
-wait 30
-expect page 1
-expect sec 4
-expect sel 1
-turn K1 5
-wait 30
-expect p0 48
-turn SELECT 1
-wait 30
-expect page 2
-turn SELECT 1
-wait 30
-expect page 3
-turn SELECT 3
-wait 30
-expect page 14
-turn SELECT 20
-wait 30
-expect page 19
-expect sec 13
-# EDIT goes back up to the menu, where SELECT chooses the part
-tap EDIT
-wait 30
-expect edit 1
-expect page 6
 turn SELECT 1
 wait 30
 expect menu 1
 expect sel 1
 tap EDIT
 wait 30
-expect page 8
+expect edit 2
+expect page 6
 turn SELECT 1
 wait 30
-expect page 7
+expect sec 1
+tap OCT+
+wait 30
+expect edit 3
+expect page 21
+turn K1 1
+wait 30
+expect dirty 1
+expect octave 0
+# on a page of knobs SELECT is the channel again
+turn SELECT 1
+wait 30
+expect sel 2
 turn SELECT -1
 wait 30
+expect sel 1
+tap OCT-
+wait 30
+expect edit 2
+expect page 6
+turn SELECT 2
+wait 30
+expect sec 3
 tap EDIT
+wait 30
+expect page 1
+turn K1 5
+wait 30
+expect p0 48
+tap EDIT
+wait 30
+expect edit 2
+tap OCT-
+wait 30
+expect edit 1
+# EFFECTS: a list of the four
+turn SELECT 1
+wait 30
+expect menu 2
+tap EDIT
+wait 30
+expect edit 2
+turn SELECT 2
+wait 30
+tap EDIT
+wait 30
+expect page 16
+tap OCT-
+tap OCT-
+wait 30
+expect edit 1
+# PRESET has no list: it is a list of its own, and SELECT scrolls it
+turn SELECT -2
+wait 30
+expect menu 0
+tap EDIT
+wait 30
+expect edit 3
+expect page 18
+turn SELECT 1
+wait 30
+expect preset1 28
+turn SELECT -1
+wait 30
+expect preset1 27
+tap OCT-
 wait 30
 expect edit 1
 # the menu's own knobs: K1 chooses, K2 to K4 are level, pan and transpose
 turn K1 1
 wait 30
-expect menu 2
+expect menu 1
 turn K2 -3
 wait 30
 expect level1 83
 turn K1 -9
 wait 30
 expect menu 0
+turn SELECT 3
+wait 30
+tap EDIT
+wait 30
+expect page 19
 # a page button leaves the menu
 tap ENV
 wait 30
