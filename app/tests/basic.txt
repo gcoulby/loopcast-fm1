@@ -280,6 +280,8 @@ expect notes0 6
 key 0 down 90
 wait 30
 expect held 0
+tap OCT-
+wait 30
 key 0 up
 wait 30
 expect held -1
@@ -303,7 +305,7 @@ expect notes0 7
 turn K1 2
 wait 30
 expect stepnote 73
-# a tap on a step that has a note selects it and keeps the note; a second tap clears it
+# a tap on a step that has a note only selects it, every time; OCT- with the step key held clears it
 key 6 down 90
 wait 30
 key 6 up
@@ -311,6 +313,13 @@ wait 30
 expect cursor 3
 expect notes0 7
 key 6 down 90
+wait 30
+key 6 up
+wait 30
+expect notes0 7
+key 6 down 90
+wait 30
+tap OCT-
 wait 30
 key 6 up
 wait 30

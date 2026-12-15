@@ -384,7 +384,6 @@ static struct {
     uint8_t spage;                       /* the sequencer shows steps 1 to 16 (0) or 17 to 32 (1) */
     int8_t held_step;                    /* the step key held, or -1; a key played meanwhile sets its note */
     int8_t held_key;                     /* which key that is */
-    uint8_t step_was;                    /* the held step was already the one being edited */
     uint8_t step_noted;                  /* a note was set while it was held: its release does not toggle */
     uint8_t edit;                        /* EDIT's depth: 0 not editing, 1 the menu, 2 a list inside a part, 3 a page of knobs or the preset list */
     uint8_t menu;                        /* what is being edited: the EDIT menu's highlighted entry */
@@ -1386,7 +1385,6 @@ static void key_down(uint32_t k)
                 ui.held_step = (int8_t)step;
                 ui.held_key = (int8_t)k;
                 ui.step_noted = 0;
-                ui.step_was = ui.cursor == step;
                 ui.cursor = (uint8_t)step;
                 ui.key_n[k] = 0;
             }
@@ -1423,14 +1421,9 @@ static void key_up(uint32_t k)
     uint32_t i;
     if (ui.held_step >= 0 && (int)k == ui.held_key) {
         seq_step *st = &cur_pat(glob.sel)->s[ui.held_step];
-        if (!ui.step_noted && is_seq_page(ui.page)) {   /* a tap: an empty step gets a note; a step with one is selected, and cleared by a second tap */
-            if (!st->note) {
-                st->note = ui.last_note ? ui.last_note : (uint8_t)(60 + seq.song.root);
-                set_dirty = 1;
-            } else if (ui.step_was) {
-                st->note = 0;
-                set_dirty = 1;
-            }
+        if (!ui.step_noted && is_seq_page(ui.page) && !st->note) {   /* a tap selects; an empty step also gets a note, and a step with one is left alone */
+            st->note = ui.last_note ? ui.last_note : (uint8_t)(60 + seq.song.root);
+            set_dirty = 1;
         }
         ui.held_step = -1;
         ui.held_key = -1;
@@ -1489,7 +1482,12 @@ static void input(void)
         uint32_t bit = 1u << k;
         if (!(btn & bit) || (ui.btn & bit))
             continue;
-        if (k == B_OCTDN && ui.edit)
+        if (k == B_OCTDN && ui.held_step >= 0 && is_seq_page(ui.page)) {   /* OCT- with a step key held clears that step */
+            cur_pat(glob.sel)->s[ui.held_step].note = 0;
+            ui.step_noted = 1;
+            set_dirty = 1;
+            app_say("STEP", "CLEARED");
+        } else if (k == B_OCTDN && ui.edit)
             edit_back();
         else if (k == B_OCTUP && ui.edit)
             edit_enter();

@@ -55,7 +55,7 @@ A channel's output sounds the same on its own as it does in the mix. That is wha
 3. **Choose a channel.** Turn **SELECT**. The frame moves to the next deck.
 4. **Change its sound.** Turn **PRESET** to step through the channel's presets, and **ALGORITHM** to change the engine itself.
 5. **Shape it.** Press **EDIT**. The menu offers PRESET, SOUND, EFFECTS and OUTPUT. Turn **SELECT** to choose and press **EDIT** (or **OCT+**) to go in; **OCT−** comes back. SOUND and EFFECTS open a list of pages; choose one and go in to get its four knobs.
-6. **Add notes.** Press **SEQ**. The white keys along the bottom are the sixteen steps, and a key is lit where its step has a note. Tap an empty step to give it a note. Hold a step and play any key to give it that note.
+6. **Add notes.** Press **SEQ**. The white keys along the bottom are the sixteen steps, and a key is lit where its step has a note. Tap an empty step to give it a note. Hold a step and play any key to give it that note, or press OCT− to clear it.
 7. **Or play them in.** Press **REC**, then play. The notes land on the steps as the loop runs.
 8. **Mute a channel.** Press **HOME**, then **HOME** again. The tonearm lifts away.
 9. **Save.** Press **SAVE**. The scene goes to the place named on the scene page.
@@ -164,8 +164,8 @@ Each channel holds four patterns, A to D, of up to 32 steps. One of them plays a
 
 On the **notes page** (SEQ), the white keys along the bottom are the steps 1 to 16, and each key is lit where its step has a note. The playhead flips its key as the loop runs.
 
-- **Tap** a step key to select it. An empty step gets a note (the last one you used). A step that already has a note is selected and left as it is; tap it again to clear it.
-- **Hold** a step key and play any key: that is the step's note.
+- **Tap** a step key to select it. An empty step gets a note (the last one you used); a step that has one is only selected, however often you tap it, and keeps its note, velocity and gate.
+- **Hold** a step key and play any key: that is the step's note. Hold it and press **OCT−** to clear the step. (The NOTE knob turned down to a dash clears it too.)
 - With **REC** armed the white keys play and record as normal.
 
 K1 sets the selected step's note, K2 its velocity, K3 its gate in quarters of a step, and K4 moves the cursor.
