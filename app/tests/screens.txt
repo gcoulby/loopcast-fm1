@@ -3,14 +3,15 @@
 wait 900
 shot screen-ready.png
 key 7 down 90 50
-press FX
-turn K3 3
-wait 1400
+wait 300
+turn SELECT 1
+key 9 down 90 50
+turn K1 -4
+wait 600
 shot screen-playing.png
-release FX
 key 7 up
-tap OCT+
-wait 30
-turn PRESET 1
-wait 30
-shot screen-settings.png
+key 9 up
+turn SELECT 1
+tap HOME
+wait 100
+shot screen-muted.png

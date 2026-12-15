@@ -1,122 +1,220 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Copyright (C) 2026 Charles Vestal */
-/* The template app: every control on the screen as it arrives, by the name the app knows it by (plat.h B_*, EN_*,
- * the keys), and a few of them doing something: the keys play a voice and go out over USB-MIDI (MIDI in plays it
- * too), OCT- / OCT+ set the octave, PRESET the wave, MASTER the volume, SAVE stores the settings; the keys are
- * played with velocity and pressure (lib/touch.h), shown on them. One of each thing the platform offers, kept short. Part of the unity build (device/unity.c, host/plat_host.c), after the platform:
- * gfx.c and announce.c are in scope. */
+ * Copyright (C) 2026 Graham Coulby
+ * Copyright (C) 2026 Charles Vestal (the template this began as) */
+/* LOOPCAST's app: four channels (core/scene.h), two rendered on each core, the keys playing the selected channel,
+ * and a load meter per core. SELECT picks the channel, K1 to K3 shape it, HOME mutes it. Part of the unity build
+ * (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in scope. */
 #include "fastmath.h"
+#include "scene.h"
 
-#define SET_MAGIC 0x54504C31u            /* "TPL1": the settings record; another magic loads defaults */
+#define SET_MAGIC 0x4C435031u            /* "LCP1": the settings record; another magic loads defaults */
 typedef struct {
     uint32_t magic;
     int8_t octave;                       /* -2 .. +2 */
-    uint8_t wave;                        /* 0 sine, 1 triangle */
     uint8_t ble_off;                     /* Bluetooth switched off (REC held); 0, the default: on */
-    uint8_t rsv[1];
+    uint8_t sel;                         /* the selected channel, 0 .. 3 */
+    uint8_t rsv;
+    uint8_t level[LC_CHANNELS];          /* 0 .. 100 */
+    uint8_t pan[LC_CHANNELS];            /* 0 .. 100, 50 centre */
+    uint8_t mute[LC_CHANNELS];
+    int8_t trans[LC_CHANNELS];           /* semitones, -24 .. +24 */
 } settings_t;
 static settings_t set;
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
 
-static const char *const WAVE_NAME[] = {"SINE", "TRIANGLE"};
 /* the controls by their names in plat.h, in its order */
 static const char *const BTN_NAME[NB] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ",
                                          "PLAY", "REC", "OCT-", "OCT+"};
 static const char *const ENC_NAME[NE] = {"SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"};
+static const uint16_t CH_COL[LC_CHANNELS] = {RGB(242, 120, 72), RGB(86, 190, 255), RGB(120, 220, 140),
+                                             RGB(220, 130, 235)};
 
-/* ------------------------------------------------------------------ voice --- */
-/* one voice, the last note wins; the main loop and MIDI in set it, the audio interrupt plays it */
-static volatile int32_t voice_note = -1;     /* MIDI note, -1 = released */
-static volatile float voice_vel = 1.0f;      /* the note's velocity, 0..1 */
-static float voice_phase, voice_level, gain_now;   /* gain_now glides to MASTER: no step at a block's edge */
+/* ------------------------------------------------------------------ audio --- */
+static lc_scene scene;
+static float mix_l[2][LC_BLOCK], mix_r[2][LC_BLOCK];     /* each core's sum of its channels */
+static float gain_now;                   /* glides to MASTER: no step at a block's edge */
+static int two_cores;                    /* the second core runs */
 
-static void note_on(int32_t note, uint32_t vel)
+/* notes from the main loop to the render: one writer, one reader (the render drains them at a block's start) */
+#define EVQ 32u
+static volatile uint32_t evq[EVQ], evq_head, evq_tail;
+static void ev_push(int ch, int note, uint32_t vel)        /* vel 0: note off */
 {
-    voice_vel = (float)vel / 127.0f;
-    voice_note = note;
+    uint32_t h = evq_head;
+    if (h - evq_tail >= EVQ)
+        return;
+    evq[h % EVQ] = (uint32_t)ch << 16 | (uint32_t)note << 8 | vel;
+    evq_head = h + 1u;
 }
-static void note_off(int32_t note)
+static void ev_play(uint32_t e)
 {
-    if (voice_note == note)
-        voice_note = -1;
+    int ch = (int)(e >> 16), note = (int)(e >> 8 & 0xFFu);
+    uint32_t vel = e & 0xFFu;
+    if (vel)
+        lc_note_on(&scene, ch, note, (float)vel / 127.0f);
+    else
+        lc_note_off(&scene, ch, note);
 }
 
+static volatile int sel_now;             /* the selected channel: notes from MIDI channels 5 to 16 go to it */
 static volatile uint32_t midi_last, midi_last_port, midi_count;   /* the last message in (shown), and how many */
-static void midi_in(void)                    /* audio interrupt: the packets that came in */
+static void midi_in(void)                /* audio interrupt: the packets that came in; MIDI channels 1 to 4 are the channels */
 {
     uint32_t pkt;
     int port;
     while (plat_midi_in(&pkt, &port)) {
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = pkt >> 24;
+        int ch = (int)(st & 15u) < LC_CHANNELS ? (int)(st & 15u) : sel_now;
         if (st != 0xF8u && st != 0xFEu) {    /* (clock and active sensing would flood the screen) */
             midi_last = pkt;
             midi_last_port = (uint32_t)port;
             midi_count++;
         }
         if ((st & 0xF0u) == 0x90u && d2)
-            note_on((int32_t)d1, d2);
+            lc_note_on(&scene, ch, (int)d1, (float)d2 / 127.0f);
         else if ((st & 0xF0u) == 0x80u || (st & 0xF0u) == 0x90u)
-            note_off((int32_t)d1);
+            lc_note_off(&scene, ch, (int)d1);
     }
+}
+
+/* the load: per cent of a block's time, in tenths, as a running average (x256) and a peak the screen reads */
+typedef struct {
+    uint32_t avg_q8, peak;
+} load_t;
+static load_t load_total, load_c0, load_c1;
+static void load_add(load_t *l, uint32_t ticks, uint32_t budget)
+{
+    uint32_t cost = ticks * 1000u / budget;
+    l->avg_q8 = l->avg_q8 - (l->avg_q8 >> 6) + (cost << 2);
+    if (cost > l->peak)
+        l->peak = cost;
+}
+
+static volatile uint32_t job_ticks;      /* how long the second core's share took (written by it, read after the wait) */
+static void core1_job(uint32_t n)        /* runs on the second core, or on the first when it cannot */
+{
+    uint32_t t0 = plat_ticks24();
+    lc_core_render(&scene, 1, mix_l[1], mix_r[1], n);
+    job_ticks = plat_ticks24() - t0;
+}
+
+static void render_chunk(int32_t *lr, uint32_t n, float gain)
+{
+    uint32_t i, t0, t1, tc0, budget = n * (uint32_t)(PLAT_TICKS_PER_US * 1000000u / 44100u);
+    int on2;
+    for (i = 0; i < n; i++)
+        mix_l[0][i] = mix_r[0][i] = mix_l[1][i] = mix_r[1][i] = 0.0f;
+    t0 = plat_ticks24();
+    on2 = two_cores && plat_cpu2_run(core1_job, n);
+    lc_core_render(&scene, 0, mix_l[0], mix_r[0], n);
+    tc0 = plat_ticks24() - t0;
+    if (!on2 || plat_cpu2_wait() != 0)
+        core1_job(n);                    /* it did not take the job, or dropped it: the first core does it */
+    else
+        plat_cpu2_sync();
+    for (i = 0; i < n; i++) {
+        float l = mix_l[0][i] + mix_l[1][i], r = mix_r[0][i] + mix_r[1][i];
+        gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
+        l = fm_clampf(l, -1.0f, 1.0f);
+        r = fm_clampf(r, -1.0f, 1.0f);
+        l = l * (1.5f - 0.5f * l * l);   /* a soft clip: full scale is reached with no slope */
+        r = r * (1.5f - 0.5f * r * r);
+        lr[2 * i] = (int32_t)(l * gain_now);
+        lr[2 * i + 1] = (int32_t)(r * gain_now);
+    }
+    t1 = plat_ticks24() - t0;
+    load_add(&load_total, t1, budget);
+    load_add(&load_c0, tc0, budget);
+    load_add(&load_c1, job_ticks, budget);
 }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
-    uint32_t i;
-    int32_t note = voice_note;
-    float target = note >= 0 ? 0.25f * voice_vel : 0.0f;
-    float inc = note >= 0 ? 440.0f * fm_exp2f((float)(note - 69) / 12.0f) / 44100.0f : 0.0f;
     float gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
+    uint32_t done = 0;
+    while (evq_tail != evq_head) {
+        ev_play(evq[evq_tail % EVQ]);
+        evq_tail++;
+    }
     midi_in();
-    for (i = 0; i < n; i++) {
-        float s;
-        voice_level += (target - voice_level) * 0.002f;          /* ~10 ms attack and release */
-        gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
-        voice_phase += inc;
-        if (voice_phase >= 1.0f)
-            voice_phase -= 1.0f;
-        s = set.wave ? 4.0f * fm_fabsf(voice_phase - 0.5f) - 1.0f : fm_sinf(voice_phase * 6.2831853f);
-        s *= voice_level * gain_now;
-        lr[2 * i] = (int32_t)s;
-        lr[2 * i + 1] = (int32_t)s;
+    while (done < n) {
+        uint32_t c = n - done < LC_BLOCK ? n - done : LC_BLOCK;
+        render_chunk(lr + 2u * done, c, gain);
+        done += c;
     }
 }
 
 void app_panic(void)
 {
-    voice_note = -1;
-    voice_level = 0.0f;
+    lc_all_off(&scene);
+    gain_now = 0.0f;
 }
 
 /* --------------------------------------------------------------- settings --- */
 static void settings_defaults(void)
 {
+    int c;
     set.magic = SET_MAGIC;
     set.octave = 0;
-    set.wave = 0;
     set.ble_off = 0;
+    set.sel = 0;
+    for (c = 0; c < LC_CHANNELS; c++) {
+        set.level[c] = 80;
+        set.pan[c] = 50;
+        set.mute[c] = 0;
+        set.trans[c] = 0;
+    }
+}
+
+static int settings_valid(void)
+{
+    int c;
+    if (set.magic != SET_MAGIC || set.octave < -2 || set.octave > 2 || set.ble_off > 1u || set.sel >= LC_CHANNELS)
+        return 0;
+    for (c = 0; c < LC_CHANNELS; c++)
+        if (set.level[c] > 100u || set.pan[c] > 100u || set.mute[c] > 1u || set.trans[c] < -24 || set.trans[c] > 24)
+            return 0;
+    return 1;
+}
+
+static void channel_apply(int c)         /* the settings of one channel into the scene */
+{
+    scene.ch[c].level = (float)set.level[c] * 0.01f;
+    scene.ch[c].pan = (float)set.pan[c] * 0.01f;
+    scene.ch[c].mute = set.mute[c];
 }
 
 static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
 {
-    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC
-        || set.octave < -2 || set.octave > 2 || set.wave > 1u || set.ble_off > 1u)
+    int c;
+    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || !settings_valid())
         settings_defaults();
+    for (c = 0; c < LC_CHANNELS; c++)
+        channel_apply(c);
+    sel_now = set.sel;
 }
 
-void app_init(void) { settings_load(); }
+void app_init(void)
+{
+    lc_init(&scene);
+    settings_load();
+    two_cores = plat_cpu2_set(1) == 0;   /* else one core: the first does all the work */
+}
 
 /* --------------------------------------------------------------------- UI --- */
 static struct {
     char msg[2][24];                     /* a short message over the header */
     uint32_t msg_until;
     uint32_t keys, btn;                  /* held at the last input */
-    uint8_t vel[NKEYS], prs[NKEYS];      /* each key's last velocity, and its pressure while held */
-    int32_t last_key;                    /* the key pressed last: its numbers in the header */
+    uint8_t vel[NKEYS];                  /* each key's last velocity */
+    uint8_t key_ch[NKEYS];               /* the channel and note each held key started, so its release finds them */
+    uint8_t key_note[NKEYS];
     uint8_t looking;                     /* Bluetooth MIDI devices: REC pressed, the scan's list up (lib/btdev) */
     uint32_t rec_t;                      /* REC went down (0: not held, or its hold already acted) */
     int32_t turns[NE];                   /* detents since boot, per encoder */
     uint32_t turned_at[NE];              /* when each was last turned: it shows lit for a moment */
+    uint32_t peak_at;                    /* when the load peaks were last read */
+    uint32_t peak_total, peak_c0, peak_c1;   /* the peaks over the last second, tenths of a per cent */
     uint8_t redraw;
 } ui;
 
@@ -167,53 +265,52 @@ void app_say(const char *a, const char *b)
     }
 }
 
-static void octave_text(char *t)
+static void pan_text(int32_t p, char *t)     /* C, or L / R and how far (0 .. 100) */
 {
-    t[0] = set.octave < 0 ? '-' : '+';
-    t[1] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave));
-    t[2] = 0;
+    char n[6];
+    t[0] = 0;
+    if (p == 50) {
+        text_cat(t, "C");
+        return;
+    }
+    text_cat(t, p < 50 ? "L" : "R");
+    int_text((p < 50 ? 50 - p : p - 50) * 2, n);
+    text_cat(t, n);
+}
+
+static void trans_text(int32_t v, char *t)
+{
+    char n[6];
+    t[0] = v < 0 ? '-' : '+';
+    t[1] = 0;
+    int_text(v < 0 ? -v : v, n);
+    text_cat(t, n);
+}
+
+static void channel_text(int c, char *t)
+{
+    t[0] = 'C';
+    t[1] = 'H';
+    t[2] = ' ';
+    t[3] = (char)('1' + c);
+    t[4] = 0;
 }
 
 /* a screen reader that has just started listening (or asks) hears the whole screen */
 static void speak(void)
 {
-    char t[96], o[4];
+    char t[96], n[8];
     if (ann_on() && ann_where()) {
-        octave_text(o);
         t[0] = 0;
-        text_cat(t, APP_NAME ". OCTAVE ");
-        text_cat(t, o);
-        text_cat(t, ". WAVE ");
-        text_cat(t, WAVE_NAME[set.wave]);
-        if (midi_count) {                    /* the last MIDI message in, as the screen shows it */
-            static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
-            static const char HEX[] = "0123456789ABCDEF";
-            uint32_t m = midi_last, b;
-            char h[10];
-            for (b = 0; b < 3u; b++) {
-                uint32_t v = (m >> (8u + 8u * b)) & 0xFFu;
-                h[3 * b] = HEX[v >> 4];
-                h[3 * b + 1] = HEX[v & 15u];
-                h[3 * b + 2] = b < 2u ? ' ' : 0;
-            }
-            text_cat(t, ". MIDI IN ");
-            text_cat(t, midi_last_port < NPORTS ? PORT[midi_last_port] : "");
-            text_cat(t, " ");
-            text_cat(t, h);
-        }
+        text_cat(t, APP_NAME ". CHANNEL ");
+        int_text(set.sel + 1, n);
+        text_cat(t, n);
+        text_cat(t, ". LEVEL ");
+        int_text(set.level[set.sel], n);
+        text_cat(t, n);
         ann_say(t, 0, ANN_NOW);
     }
     ann_tick(plat_ms());
-}
-
-static void note_name(int32_t note, char *b)
-{
-    static const char *const N[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    char o[12];
-    b[0] = 0;
-    text_cat(b, N[note % 12]);
-    int_text(note / 12 - 1, o);
-    text_cat(b, o);
 }
 
 static void octave_step(int32_t d)
@@ -222,14 +319,13 @@ static void octave_step(int32_t d)
     char t[4];
     if (o == set.octave)
         return;
-    voice_note = -1;                         /* a key held across the change would not find its note off */
     set.octave = (int8_t)o;
     set_dirty = 1;
-    octave_text(t);
+    trans_text(o, t);
     app_say("OCTAVE", t);
 }
 
-int template_ble_off(void) { return set.ble_off; }
+int lc_ble_off(void) { return set.ble_off; }
 
 /* REC held a second: Bluetooth off or on (kept with the settings, so it stays so at the next power-on) */
 static void ble_toggle(void)
@@ -263,6 +359,52 @@ static void ble_device_button(void)
     app_say(ev == BTDEV_CONNECTING ? btdev_word(ev) : "BLE", ev == BTDEV_CONNECTING ? btdev_name() : btdev_word(ev));
 }
 
+static void select_channel(int c)
+{
+    char t[8];
+    if (c == set.sel)
+        return;
+    set.sel = (uint8_t)c;
+    sel_now = c;
+    set_dirty = 1;
+    channel_text(c, t);
+    app_say(t, lc_core_of(c) ? "CORE 1" : "CORE 0");
+}
+
+static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the selected channel */
+{
+    int c = set.sel;
+    char t[12];
+    if (k == 0) {
+        set.level[c] = (uint8_t)clamp((int32_t)set.level[c] + 2 * e, 0, 100);
+        int_text(set.level[c], t);
+        app_say("LEVEL", t);
+    } else if (k == 1) {
+        set.pan[c] = (uint8_t)clamp((int32_t)set.pan[c] + 2 * e, 0, 100);
+        pan_text(set.pan[c], t);
+        app_say("PAN", t);
+    } else if (k == 2) {
+        set.trans[c] = (int8_t)clamp((int32_t)set.trans[c] + e, -24, 24);
+        trans_text(set.trans[c], t);
+        app_say("TRANSPOSE", t);
+    } else {
+        return;
+    }
+    channel_apply(c);
+    set_dirty = 1;
+}
+
+static void mute_toggle(void)
+{
+    int c = set.sel;
+    char t[8];
+    set.mute[c] = (uint8_t)!set.mute[c];
+    channel_apply(c);
+    set_dirty = 1;
+    channel_text(c, t);
+    app_say(t, set.mute[c] ? "MUTED" : "ON");
+}
+
 static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k;
@@ -271,22 +413,19 @@ static void input(void)
     keys = touch_keys();
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
         uint32_t bit = 1u << k, v;
-        int32_t note = 53 + (int32_t)k + 12 * set.octave;
         if ((keys & bit) && !(ui.keys & bit)) {
+            int c = set.sel;
+            int32_t note = clamp(53 + (int32_t)k + 12 * set.octave + set.trans[c], 0, 127);
             v = touch_vel(k);
             ui.vel[k] = (uint8_t)v;
-            ui.prs[k] = 0;
-            ui.last_key = (int32_t)k;
-            note_on(note, v);
-            plat_midi_send(0x09u | 0x90u << 8 | (uint32_t)note << 16 | v << 24, TO_USB | TO_BLE);   /* BLE: if built with it */
+            ui.key_ch[k] = (uint8_t)c;
+            ui.key_note[k] = (uint8_t)note;
+            ev_push(c, (int)note, v ? v : 1u);
+            plat_midi_send(0x09u | (0x90u | (uint32_t)c) << 8 | (uint32_t)note << 16 | v << 24, TO_USB | TO_BLE);
         } else if (!(keys & bit) && (ui.keys & bit)) {
-            ui.prs[k] = 0;
-            note_off(note);
-            plat_midi_send(0x08u | 0x80u << 8 | (uint32_t)note << 16, TO_USB | TO_BLE);
-        } else if ((keys & bit) && touch_pressure(k) != ui.prs[k]) {   /* pressure: poly aftertouch */
-            ui.prs[k] = touch_pressure(k);
-            ui.redraw = 1;
-            plat_midi_send(0x0Au | 0xA0u << 8 | (uint32_t)note << 16 | (uint32_t)ui.prs[k] << 24, TO_USB | TO_BLE);
+            ev_push(ui.key_ch[k], ui.key_note[k], 0);
+            plat_midi_send(0x08u | (0x80u | (uint32_t)ui.key_ch[k]) << 8 | (uint32_t)ui.key_note[k] << 16,
+                           TO_USB | TO_BLE);
         }
     }
     for (k = 0; k < NB; k++) {               /* a button pressed: its name, and what it does here */
@@ -297,6 +436,8 @@ static void input(void)
             octave_step(-1);
         else if (k == B_OCTUP)
             octave_step(1);
+        else if (k == B_HOME)
+            mute_toggle();
         else if (k == B_REC && FM1B_BLE)
             ui.rec_t = plat_ms();                /* a press: on release (a hold switches Bluetooth) */
         else if (k == B_SAVE) {
@@ -324,7 +465,7 @@ static void input(void)
                 app_say("BUTTON", "REC");
         }
     }
-    for (k = 0; k < NE; k++) {               /* an encoder turned: its count; PRESET also changes the wave */
+    for (k = 0; k < NE; k++) {               /* an encoder turned */
         char t[12];
         if ((e = plat_enc((int)k)) == 0)
             continue;
@@ -334,10 +475,10 @@ static void input(void)
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
-        } else if (k == EN_PRESET) {
-            set.wave ^= 1u;
-            set_dirty = 1;
-            app_say("WAVE", WAVE_NAME[set.wave]);
+        } else if (k == EN_SELECT) {
+            select_channel((int)clamp((int32_t)set.sel + e, 0, LC_CHANNELS - 1));
+        } else if (k >= EN_K1 && k <= EN_K4) {
+            knob((int)(k - EN_K1), e);
         } else {
             int_text(ui.turns[k], t);
             app_say(ENC_NAME[k], t);
@@ -348,109 +489,107 @@ static void input(void)
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);                            /* the unlit buttons glow, readable in the dark */
-    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u), keys);
+    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u) | (set.mute[set.sel] ? 1u << B_HOME : 0u), keys);
 }
 
 void app_input_only(void) { input(); }
 
-static void cell(int32_t x, int32_t y, int32_t w, const char *s, int on)   /* a labelled box, lit when on */
+static void percent_text(uint32_t tenths, char *t)   /* a load in tenths of a per cent, as whole per cent */
 {
-    cv_rect(x, y, w, 18, on ? C_HI : C_LINE);
-    cv_text(x + (w - text_w(&FONT_XS, s)) / 2, y + 2, &FONT_XS, s, on ? C_BLACK : C_GRAY);
+    int_text((int32_t)((tenths + 5u) / 10u), t);
 }
 
-static void key_cell(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t k, uint16_t off)
+static void load_text(const load_t *l, uint32_t peak, char *t)   /* "average/peak" */
 {
-    int32_t v, p;
-    cv_rect(x, y, w, h, off);
-    if (!(ui.keys >> k & 1u))
-        return;
-    v = (ui.vel[k] * h + 126) / 127;
-    p = (ui.prs[k] * h + 126) / 127;
-    cv_rect(x, y + h - v, w, v, C_HI);
-    if (p)
-        cv_rect(x + 2, y + h - p, w - 4, p, C_WHITE);
+    char n[8];
+    percent_text(l->avg_q8 >> 8, n);
+    t[0] = 0;
+    text_cat(t, n);
+    text_cat(t, "/");
+    percent_text(peak, n);
+    text_cat(t, n);
+}
+
+static void strip(int c)                 /* one channel: number, core, level, pan, mute, voices */
+{
+    int32_t y = c * 32, w;
+    int sel = c == set.sel, mute = set.mute[c];
+    char t[12];
+    cv_rect(0, y, 240, 30, sel ? C_LINE : C_BLACK);
+    cv_rect(0, y, 5, 30, mute ? C_DIM : CH_COL[c]);
+    t[0] = (char)('1' + c);
+    t[1] = 0;
+    cv_text(12, y + 3, &FONT_B, t, sel ? C_WHITE : C_GRAY);
+    cv_text(12, y + 19, &FONT_XS, lc_core_of(c) ? "C1" : "C0", C_DIM);
+    cv_rect(38, y + 6, 100, 7, C_BLACK);
+    w = set.level[c];
+    if (w)
+        cv_rect(38, y + 6, w, 7, mute ? C_DIM : CH_COL[c]);
+    cv_rect(38, y + 19, 100, 4, C_BLACK);
+    cv_rect(38 + (int32_t)set.pan[c] - 2, y + 17, 4, 8, mute ? C_DIM : C_WHITE);
+    if (mute)
+        cv_text(150, y + 8, &FONT_XS, "MUTE", C_HI);
+    int_text(lc_voices(&scene, c), t + 2);
+    t[0] = 'V';
+    t[1] = ' ';
+    cv_text(206, y + 8, &FONT_XS, t, lc_voices(&scene, c) ? C_HI : C_DIM);
+}
+
+static void card(int k, const char *label, const char *value, int32_t fill)   /* a knob's label, value and bar */
+{
+    int32_t x = 4 + k * 58;
+    int lit = ui.turned_at[EN_K1 + k] && plat_ms() - ui.turned_at[EN_K1 + k] < 300u;
+    cv_rect(x, 0, 56, 54, C_LINE);
+    cv_text(x + 4, 3, &FONT_XS, label, lit ? C_HI : C_GRAY);
+    cv_text(x + 4, 17, &FONT_B, value, C_WHITE);
+    cv_rect(x + 4, 44, 48, 4, C_BLACK);
+    if (fill > 0)
+        cv_rect(x + 4, 44, fill, 4, CH_COL[set.sel]);
 }
 
 static void draw(void)
 {
-    char t[24];
-    int32_t note = voice_note;
-    uint32_t i, now = plat_ms(), pct = plat_master() * 100u / 4096u;
-    static const uint8_t WK[16] = PLAT_WHITE_KEYS, BK[11] = PLAT_BLACK_KEYS;
-    /* the header: the name and the note, or a message for a moment */
+    char t[24], v[12];
+    int32_t x;
+    int c = set.sel;
+    uint32_t now = plat_ms();
+    /* the header: the name, the cores and the load, or a message for a moment */
     cv_begin(240, 32, C_BLACK);
     if (now < ui.msg_until) {
-        int32_t x = cv_text(10, 6, &FONT_B, ui.msg[0], C_WHITE);
+        x = cv_text(10, 6, &FONT_B, ui.msg[0], C_WHITE);
         cv_text(x + 8, 6, &FONT_B, ui.msg[1], C_HI);
     } else {
-        int32_t x = cv_text(10, 6, &FONT_B, APP_NAME, C_WHITE);
-        if (FM1B_BLE)                        /* Bluetooth: grey while it waits, lit while a computer is connected */
-            x = cv_text(x + 8, 10, &FONT_XS, "BLE", plat_ble_connected() ? C_HI : C_DIM);
-        if (FM1B_BLE_CENTRAL)                /* a Bluetooth MIDI device: lit while connected */
-            cv_text(x + 6, 10, &FONT_XS, "DEV", plat_ble_device() == BLE_DEV_READY ? C_HI : C_DIM);
-        if (note >= 0) {                     /* the note, and the last key's velocity and pressure */
-            int32_t x;
-            note_name(note, t);
-            x = 230 - text_w(&FONT_B, t);
-            cv_text(x, 6, &FONT_B, t, C_HI);
-            if (ui.keys >> ui.last_key & 1u) {
-                char n[24] = "V ";
-                int_text(ui.vel[ui.last_key], t);
-                text_cat(n, t);
-                text_cat(n, "  P ");
-                int_text(ui.prs[ui.last_key], t);
-                text_cat(n, t);
-                cv_text(x - 12 - text_w(&FONT_XS, n), 10, &FONT_XS, n, C_GRAY);
-            }
-        }
+        x = cv_text(10, 6, &FONT_B, APP_NAME, C_WHITE);
+        cv_text(x + 8, 10, &FONT_XS, two_cores ? "2 CORES" : "1 CORE", two_cores ? C_GRAY : C_HI);
+        if (FM1B_BLE)
+            cv_text(x + 66, 10, &FONT_XS, "BLE", plat_ble_connected() ? C_HI : C_DIM);
+        load_text(&load_total, ui.peak_total, t);
+        x = 230 - text_w(&FONT_B, t);
+        cv_text(x, 6, &FONT_B, t, ui.peak_total > 800u ? C_HI : C_WHITE);
+        cv_text(x - 16, 10, &FONT_XS, "L", C_GRAY);
     }
     cv_blit(0, 0);
-    /* the buttons, 4 to a row, lit while held; the encoders and their counts, lit for a moment after a turn */
-    cv_begin(240, 144, C_BLACK);
-    for (i = 0; i < NB; i++)
-        cell(4 + (int32_t)(i % 4u) * 58, (int32_t)(i / 4u) * 21, 56, BTN_NAME[i], (ui.btn >> i) & 1u);
-    for (i = 0; i < NE; i++) {
-        int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
-        int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
-        cv_text(x, y, &FONT_XS, ENC_NAME[i], lit ? C_HI : C_GRAY);
-        int_text(ui.turns[i], t);
-        cv_text(x, y + 13, &FONT_XS, t, lit ? C_WHITE : C_DIM);
-    }
-    cv_blit(0, 36);
-    /* the keys, black above white: a held key fills to its velocity (amber), its pressure over that (white) */
-    cv_begin(240, 60, C_BLACK);
-    for (i = 0; i < 16u; i++)
-        key_cell(4 + (int32_t)i * 14, 14, 13, 14, WK[i], C_DIM);
-    for (i = 0; i < 11u; i++) {
-        static const uint8_t AT[11] = {0, 1, 2, 4, 5, 7, 8, 9, 11, 12, 14};   /* the white key each one follows */
-        key_cell(4 + (int32_t)AT[i] * 14 + 8, 0, 11, 12, BK[i], C_LINE);
-    }
-    octave_text(t);
-    cv_text(4, 36, &FONT_XS, "OCT", C_GRAY);
-    cv_text(30, 36, &FONT_XS, t, C_HI);
-    cv_text(64, 36, &FONT_XS, "PRESET", C_GRAY);
-    cv_text(112, 36, &FONT_XS, WAVE_NAME[set.wave], C_HI);
-    if (midi_count) {                        /* the last MIDI message in, and where from */
-        static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
-        static const char HEX[] = "0123456789ABCDEF";
-        uint32_t m = midi_last, b;
-        char h[12];
-        for (b = 0; b < 3u; b++) {
-            uint32_t v = (m >> (8u + 8u * b)) & 0xFFu;
-            h[3 * b] = HEX[v >> 4];
-            h[3 * b + 1] = HEX[v & 15u];
-            h[3 * b + 2] = b < 2u ? ' ' : 0;
-        }
-        cv_text(4, 48, &FONT_XS, "MIDI IN", C_GRAY);
-        cv_text(52, 48, &FONT_XS, midi_last_port < NPORTS ? PORT[midi_last_port] : "", C_HI);
-        cv_text(82, 48, &FONT_XS, h, C_WHITE);
-    }
-    cv_text(178, 36, &FONT_XS, "VOL", C_GRAY);
-    int_text((int32_t)pct, t);
-    text_cat(t, "%");
-    cv_text(204, 36, &FONT_XS, t, C_HI);
-    cv_blit(0, 180);
+    cv_begin(240, 128, C_BLACK);             /* the four channels */
+    for (x = 0; x < LC_CHANNELS; x++)
+        strip((int)x);
+    cv_blit(0, 34);
+    cv_begin(240, 18, C_BLACK);              /* each core's load, average / peak, per cent of a block */
+    cv_text(6, 3, &FONT_XS, "CORE 0", C_GRAY);
+    load_text(&load_c0, ui.peak_c0, t);
+    cv_text(44, 3, &FONT_XS, t, ui.peak_c0 > 800u ? C_HI : C_WHITE);
+    cv_text(126, 3, &FONT_XS, "CORE 1", C_GRAY);
+    load_text(&load_c1, ui.peak_c1, t);
+    cv_text(164, 3, &FONT_XS, t, ui.peak_c1 > 800u ? C_HI : C_WHITE);
+    cv_blit(0, 164);
+    cv_begin(240, 56, C_BLACK);              /* K1 to K4: the selected channel */
+    int_text(set.level[c], v);
+    card(0, "LEVEL", v, set.level[c] * 48 / 100);
+    pan_text(set.pan[c], v);
+    card(1, "PAN", v, (int32_t)set.pan[c] * 48 / 100);
+    trans_text(set.trans[c], v);
+    card(2, "TRANS", v, ((int32_t)set.trans[c] + 24) * 48 / 48);
+    card(3, "K4", "-", 0);
+    cv_blit(0, 184);
 }
 
 void app_ui_init(void)
@@ -462,17 +601,10 @@ void app_ui_init(void)
 
 void app_frame(void)
 {
-    static uint32_t last_pct, lit_until, last_ble, last_midi;
-    uint32_t i, now = plat_ms(), pct = plat_master() * 100u / 4096u;
+    static uint32_t last_ble, last_midi;
+    uint32_t i, now = plat_ms();
     input();
     speak();
-    for (i = 0; i < NE; i++)                 /* an encoder's light goes out */
-        if (ui.turned_at[i] && now - ui.turned_at[i] < 400u && now > lit_until)
-            lit_until = ui.turned_at[i] + 300u;
-    if (lit_until && now >= lit_until) {
-        lit_until = 0;
-        ui.redraw = 1;
-    }
     if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
         static int found;
         int n = ui.looking ? btdev_count() : 0, ev;
@@ -488,13 +620,30 @@ void app_frame(void)
         last_midi = midi_count;
         ui.redraw = 1;
     }
-    if (pct != last_pct || (uint32_t)(plat_ble_connected() | plat_ble_device() << 1) != last_ble ||
-        (ui.msg_until && now >= ui.msg_until)) {
-        last_pct = pct;
+    if (now - ui.peak_at >= 1000u) {         /* the peaks over the last second */
+        ui.peak_at = now;
+        ui.peak_total = load_total.peak;
+        ui.peak_c0 = load_c0.peak;
+        ui.peak_c1 = load_c1.peak;
+        load_total.peak = load_c0.peak = load_c1.peak = 0;
+        ui.redraw = 1;
+    }
+    if ((uint32_t)(plat_ble_connected() | plat_ble_device() << 1) != last_ble || (ui.msg_until && now >= ui.msg_until)) {
         last_ble = (uint32_t)(plat_ble_connected() | plat_ble_device() << 1);
         if (now >= ui.msg_until)
             ui.msg_until = 0;
         ui.redraw = 1;
+    }
+    for (i = 0; i < NE; i++)                 /* a knob card's light goes out */
+        if (ui.turned_at[i] && now - ui.turned_at[i] >= 300u && now - ui.turned_at[i] < 360u)
+            ui.redraw = 1;
+    for (i = 0; i < LC_CHANNELS; i++) {      /* the voice counts follow the notes */
+        static uint8_t last_v[LC_CHANNELS];
+        uint8_t v = (uint8_t)lc_voices(&scene, (int)i);
+        if (v != last_v[i]) {
+            last_v[i] = v;
+            ui.redraw = 1;
+        }
     }
     if (ui.redraw) {
         ui.redraw = 0;
@@ -502,34 +651,27 @@ void app_frame(void)
     }
 }
 
-/* ------------------------------------------------------------ companion --- */
-/* the computer's side (fm1.toml companion = true: docs/COMPANION.md): the saved settings are a file a page can
- * download and send back (app.h APP_FILE_OBJS); the platform checks a file whole before it saves it */
-int app_file_busy(void) { return 0; }   /* (nothing plays on its own here: a file may come at any time) */
-void app_file_changed(uint32_t obj)      /* the computer replaced the settings: use them */
-{
-    if (obj != OBJ_SETTINGS)
-        return;
-    settings_load();
-    set_dirty = 0;
-    ui.redraw = 1;
-}
-
 #ifdef PLAT_HOST
 int app_expect(const char *what, int *got)
 {
     if (!strcmp(what, "octave"))
         *got = set.octave;
-    else if (!strcmp(what, "wave"))
-        *got = set.wave;
-    else if (!strcmp(what, "note"))
-        *got = voice_note;
+    else if (!strcmp(what, "sel"))           /* the selected channel, 0 .. 3 */
+        *got = set.sel;
+    else if (!strncmp(what, "level", 5))     /* levelN: channel N's level */
+        *got = set.level[atoi(what + 5) % LC_CHANNELS];
+    else if (!strncmp(what, "pan", 3))
+        *got = set.pan[atoi(what + 3) % LC_CHANNELS];
+    else if (!strncmp(what, "mute", 4))
+        *got = set.mute[atoi(what + 4) % LC_CHANNELS];
+    else if (!strncmp(what, "trans", 5))
+        *got = set.trans[atoi(what + 5) % LC_CHANNELS];
+    else if (!strncmp(what, "voices", 6))    /* voicesN: sounding voices on channel N */
+        *got = lc_voices(&scene, atoi(what + 6) % LC_CHANNELS);
+    else if (!strcmp(what, "cores"))         /* 1: the second core runs */
+        *got = two_cores;
     else if (!strcmp(what, "dirty"))
         *got = set_dirty;
-    else if (!strcmp(what, "vel"))           /* the last key's velocity and pressure */
-        *got = ui.vel[ui.last_key];
-    else if (!strcmp(what, "prs"))
-        *got = ui.prs[ui.last_key];
     else if (!strncmp(what, "turns", 5))    /* turnsN: encoder N's count (plat.h EN_*) */
         *got = ui.turns[atoi(what + 5) % NE];
     else

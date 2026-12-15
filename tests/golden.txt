@@ -2,3 +2,5 @@
 # GOLDEN_UPDATE=1 tests/run_tests.sh, after an intended change of the sound.
 one 2f8552e1
 many b8be3123
+scene_stem 2821e78c
+scene_mix dc67dada
