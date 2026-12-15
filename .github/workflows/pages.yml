@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: MPL-2.0
+# LOOPCAST's site on GitHub Pages, built from each push to main: the front page (app/site/landing.md), the manual
+# and tutorial (app/docs/MANUAL.md, its pictures from app/tests/screens.txt), the web installer with the firmware
+# package, the firmware running in the browser, and the screen reader's words. fm1-base's tools make it
+# (base/tools/make_site.py), then tools/site_theme.py gives it the firmware's dark look (app/site/theme.json) and the
+# manual its sidebar; everything they fetch is pinned in base/tools/toolchain.lock.
+#
+# The repository's Pages source must be GitHub Actions (Settings, Pages, Build and deployment).
+#
+# The version on the site and in the package comes from the newest tag vX.Y[.Z] reachable from the commit: the tag
+# itself on a tagged commit, else that version with -devN (N commits after it); 0.0-devN with no tag yet.
+name: Site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0                  # the tags, for the version
+          persist-credentials: false
+
+      - name: Toolchain, SDK files, Python and the screen reader (pinned by fm1-base)
+        run: |
+          set -euo pipefail
+          # the fonts' OpenType features (base/tools/gen_font.py): Pillow's raqm, which loads the system's FriBiDi
+          sudo apt-get install -y -qq libfribidi0
+          base/tools/setup_toolchain.sh --only jieli,ac79-sdk,uv,python,fm1-reader
+          echo "$PWD/base/.venv/bin" >> "$GITHUB_PATH"
+          echo "JIELI_TOOLCHAIN=$PWD/base/.toolchain/jieli/toolchain" >> "$GITHUB_ENV"
+          echo "AC79_SDK=$PWD/base/.toolchain/ac79-sdk" >> "$GITHUB_ENV"
+
+      - name: Emscripten, for the firmware in the browser (the version fm1-base's release workflow pins)
+        run: |
+          set -euo pipefail
+          git clone -q https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          git -C "$RUNNER_TEMP/emsdk" checkout -q a2b92777574c2feda07994cd4f1079a3dfc151f8   # emsdk 6.0.10
+          "$RUNNER_TEMP/emsdk/emsdk" install 6.0.10
+          "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.10
+
+      - name: Version
+        run: |
+          set -euo pipefail
+          if tag=$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null); then
+            version=${tag#v}
+          elif tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null); then
+            version="${tag#v}-dev$(git rev-list --count "$tag..HEAD")"
+          else
+            version="0.0-dev$(git rev-list --count HEAD)"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version $version"
+
+      - name: Host tests
+        run: tests/run_tests.sh
+
+      - name: Firmware, emulator and site
+        run: |
+          set -euo pipefail
+          set +u; source "$RUNNER_TEMP/emsdk/emsdk_env.sh"; set -u
+          ./build.sh --release "$VERSION"
+          ./build.sh --web --release "$VERSION"
+          python3 base/tools/make_site.py app "app/build/loopcast-$VERSION.fwsc" "$VERSION" build/site
+          python3 tools/site_theme.py build/site loopcast --theme app/site/theme.json
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9   # v5.0.0
+        with:
+          path: build/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346   # v5.0.1

@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Host C compiler for the simulator build (base/tools/build.py reads $CC).
+# glibc's fortified headers do not compile under -std=c99 with recent gcc
+# ("invalid use of __builtin_va_arg_pack_len"), and Ubuntu's gcc turns
+# fortification on by default, so it is turned off here.
+exec "${HOST_CC:-cc}" -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@"
