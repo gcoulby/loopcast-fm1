@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Graham Coulby */
-/* The five engines: subtractive oscillators, four-operator FM, wavetable, additive and wave-shaping multi-oscillator.
- * Each turns its parameters into a block of raw samples for one voice. */
+/* The engines: subtractive oscillators, four-operator FM, wavetable, additive, wave-shaping multi-oscillator, a bass
+ * and a drum engine. Each turns its parameters into a block of raw samples for one voice. */
 #include "dsp.h"
 #include "engine.h"
 
@@ -91,22 +91,24 @@ static void sub_render(eng_state *s, const eng_comp *c, float inc, float tmod, f
 }
 
 /* --------------------------------------------------------------------- FM --- */
-static const char *const L_ALG[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
+static const char *const L_ALG[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
 static const char *const L_RATIO[] = {"0.25", "0.5", "0.75", "1", "1.25", "1.5", "2", "2.5", "3", "3.5", "4", "5",
                                       "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "1.004"};
 static const float RATIO[24] = {0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 5.0f,
                                 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f, 1.004f};
 static const param_def FM_P[] = {
-    {"ALGO", 7, SPK_ENUM, L_ALG},   {"FEEDBK", 100, SPK_NUM, 0},     {"RATIO1", 23, SPK_ENUM, L_RATIO},
+    {"ALGO", 15, SPK_ENUM, L_ALG},   {"FEEDBK", 100, SPK_NUM, 0},     {"RATIO1", 23, SPK_ENUM, L_RATIO},
     {"RATIO2", 23, SPK_ENUM, L_RATIO}, {"RATIO3", 23, SPK_ENUM, L_RATIO}, {"RATIO4", 23, SPK_ENUM, L_RATIO},
     {"LEVEL1", 100, SPK_NUM, 0},    {"LEVEL2", 100, SPK_NUM, 0},     {"LEVEL3", 100, SPK_NUM, 0},
     {"LEVEL4", 100, SPK_NUM, 0},    {"IDX ENV", 100, SPK_NUM, 0},
 };
 /* for each algorithm: which operators modulate each operator (bit n is operator n + 1, only higher ones), and which
  * are carriers */
-static const uint8_t FM_MOD[8][4] = {{2, 4, 8, 0}, {2, 12, 0, 0}, {6, 0, 8, 0}, {2, 0, 8, 0},
-                                     {14, 0, 0, 0}, {4, 4, 8, 0}, {2, 0, 0, 0}, {0, 0, 0, 0}};
-static const uint8_t FM_CAR[8] = {1, 1, 1, 5, 1, 3, 13, 15};
+static const uint8_t FM_MOD[16][4] = {{2, 4, 8, 0}, {2, 12, 0, 0}, {6, 0, 8, 0}, {2, 0, 8, 0},
+                                      {14, 0, 0, 0}, {4, 4, 8, 0}, {2, 0, 0, 0}, {0, 0, 0, 0},
+                                      {8, 8, 8, 0}, {4, 8, 0, 0}, {6, 8, 0, 0}, {10, 0, 8, 0},
+                                      {2, 4, 0, 0}, {0, 4, 8, 0}, {0, 12, 0, 0}, {0, 8, 8, 0}};
+static const uint8_t FM_CAR[16] = {1, 1, 1, 5, 1, 3, 13, 15, 7, 3, 1, 5, 9, 3, 3, 7};
 
 static void fm_compile(eng_comp *c, const uint8_t *p, const wt_bank *wt)
 {
@@ -164,10 +166,11 @@ static void fm_render(eng_state *s, const eng_comp *c, float inc, float tmod, fl
 }
 
 /* -------------------------------------------------------------- wavetable --- */
-static const char *const L_TABLE[] = {"SAW", "PULSE", "ORGAN", "VOWEL", "GLASS", "BELL", "BUZZ", "CHOIR"};
+static const char *const L_TABLE[] = {"SAW", "PULSE", "ORGAN", "VOWEL", "GLASS", "BELL", "BUZZ", "CHOIR",
+                                      "SQUARE", "FMTONE", "STRING", "RESO", "METAL", "DIGITAL", "GROWL", "MORPH"};
 static const char *const L_OCT[] = {"-1", "0", "+1", "+2"};
 static const param_def WT_P[] = {
-    {"TABLE", 7, SPK_ENUM, L_TABLE}, {"POS", 100, SPK_NUM, 0},     {"SCAN", 100, SPK_BIP, 0},
+    {"TABLE", 15, SPK_ENUM, L_TABLE}, {"POS", 100, SPK_NUM, 0},     {"SCAN", 100, SPK_BIP, 0},
     {"DETUNE", 100, SPK_BIP, 0},     {"MIX", 100, SPK_NUM, 0},     {"OCT2", 3, SPK_ENUM, L_OCT},
     {"SUB", 100, SPK_NUM, 0},
 };
@@ -201,9 +204,29 @@ static float wt_amp(int t, int f, int h)
         return (0.3f + 0.7f * rnd01(7u, 5u, (uint32_t)f, (uint32_t)h)) / (1.0f + 0.35f * hf);
     case 6:                                  /* a comb that sweeps */
         return (1.0f + dsp_sin(hf * x * 0.5f + 0.25f)) * 0.5f / hf;
-    default:                                 /* a choir: wide formants, a little scatter */
+    case 7:                                  /* a choir: wide formants, a little scatter */
         return (0.6f + 0.4f * rnd01(11u, 7u, (uint32_t)f, (uint32_t)h)) / (1.0f + 0.6f * (hf - 1.0f)) *
                (h < 12 ? 1.0f : 0.5f);
+    case 8:                                  /* a square opening: odd harmonics, a few and then many */
+        return (h & 1) && h <= 1 + (int)(x * 30.0f) ? 1.0f / hf : 0.0f;
+    case 9:                                  /* the spectrum of a sine that frequency-modulates itself harder and harder */
+        return dsp_exp2(-hf / (1.5f + x * 14.0f)) * (1.0f + dsp_sin(hf * x * 0.37f)) * 0.5f / (0.6f + 0.4f * hf);
+    case 10:                                 /* a string plucked nearer the bridge: a saw with a notch that moves */
+        return absf(dsp_sin(hf * (0.05f + 0.4f * x) * 0.5f)) * 1.4f / hf;
+    case 11: {                               /* a resonant filter sweeping up a saw */
+        float peak = 2.0f + x * 18.0f, d = hf - peak;
+        return (1.0f + 6.0f * dsp_exp2(-0.7213f * d * d)) / hf;
+    }
+    case 12:                                 /* metal: sparse partials that fill in */
+        return rnd01(13u, 9u, (uint32_t)f, (uint32_t)h) < 0.15f + 0.6f * x ? (0.4f + 0.6f * rnd01(17u, 9u, (uint32_t)f, (uint32_t)h)) / (1.0f + 0.15f * hf) : 0.0f;
+    case 13:                                 /* digital: a hash of each harmonic, steady in the frame, hard-edged */
+        return rnd01(19u, 3u, (uint32_t)(f >> 1), (uint32_t)h) > 0.5f ? 1.0f / (1.0f + 0.3f * hf) : 0.0f;
+    case 14: {                               /* a growl: a formant that travels far, over a low voice */
+        float c1 = 3.0f + x * 20.0f, d1 = hf - c1, d2 = hf - (c1 * 2.2f);
+        return (dsp_exp2(-0.5f * d1 * d1 * 0.3f) + 0.5f * dsp_exp2(-0.5f * d2 * d2 * 0.2f)) / (1.0f + 0.2f * hf) + 0.05f / hf;
+    }
+    default:                                 /* a morph from odd harmonics to every harmonic */
+        return ((h & 1) ? 1.0f : x) / (1.0f + 0.5f * (hf - 1.0f));
     }
 }
 
@@ -414,10 +437,267 @@ static void ws_render(eng_state *s, const eng_comp *c, float inc, float tmod, fl
     }
 }
 
+/* ------------------------------------------------------------------- bass --- */
+static const param_def BASS_P[] = {
+    {"SUB", 100, SPK_NUM, 0},      {"WAVE", 3, SPK_ENUM, L_WAVE}, {"PW", 100, SPK_NUM, 0},
+    {"DETUNE", 100, SPK_BIP, 0},   {"MIX", 100, SPK_NUM, 0},      {"BITE", 100, SPK_NUM, 0},
+    {"GROWL", 100, SPK_NUM, 0},    {"PUNCH", 100, SPK_NUM, 0},    {"PDECAY", 100, SPK_NUM, 0},
+};
+
+static void bass_compile(eng_comp *c, const uint8_t *p, const wt_bank *wt)
+{
+    (void)wt;
+    c->bass.sub = (float)p[0] * 0.01f;
+    c->bass.wave = p[1];
+    c->bass.pw = 0.05f + 0.9f * (float)p[2] * 0.01f;
+    c->bass.det = dsp_exp2((float)((int)p[3] - 50) * (1.0f / 1200.0f));
+    c->bass.mix = (float)p[4] * 0.01f;
+    c->bass.bite = (float)p[5] * 0.01f;
+    c->bass.growl = (float)p[6] * 0.01f;
+    c->bass.punch = (float)p[7] * 0.01f * 12.0f;                           /* semitones above the note at the start */
+    c->bass.pdecay = 1.4427f / (0.01f * dsp_exp2((float)p[8] * 0.01f * 5.0f) * DSP_RATE);   /* 10 ms to 320 ms */
+}
+
+static void bass_start(eng_state *s, int note, uint32_t seed)
+{
+    s->bass.p1 = s->bass.ps = s->bass.pg = 0.0f;
+    s->bass.p2 = rnd01(seed, 0x4253u, (uint32_t)note, 0u);
+    s->bass.penv = 1.0f;
+}
+
+static void bass_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+{
+    float k = dsp_exp2(c->bass.punch * s->bass.penv * (1.0f / 12.0f));   /* the pitch drop's current ratio */
+    float f = inc * k, f2 = f * c->bass.det, fs = f * 0.5f, g = 1.0f + c->bass.bite * 6.0f + (tmod > 0.0f ? tmod * 2.0f : 0.0f);
+    float norm = 1.0f / (1.0f + 0.6f * (c->bass.mix + c->bass.sub)), pw = c->bass.pw;
+    uint32_t i;
+    (void)fenv;
+    f = f > 0.45f ? 0.45f : f;
+    f2 = f2 > 0.45f ? 0.45f : f2;
+    s->bass.penv *= dsp_exp2(-c->bass.pdecay * (float)n);                /* a falling exponential, in steps of one call */
+    for (i = 0; i < n; i++) {
+        float o, ph;
+        s->bass.p1 = wrap(s->bass.p1 + f);
+        s->bass.p2 = wrap(s->bass.p2 + f2);
+        s->bass.ps = wrap(s->bass.ps + fs);
+        s->bass.pg = wrap(s->bass.pg + f * 2.0f);
+        ph = c->bass.growl > 0.0f ? wrap(s->bass.p1 + 1.0f + c->bass.growl * 0.22f * dsp_sin(s->bass.pg)) : s->bass.p1;
+        o = osc(c->bass.wave, ph, f, pw);
+        if (c->bass.mix > 0.0f)
+            o += c->bass.mix * osc(c->bass.wave, s->bass.p2, f2, pw);
+        if (c->bass.sub > 0.0f)
+            o += c->bass.sub * dsp_sin(s->bass.ps);
+        o *= norm;
+        if (g > 1.0f) {                      /* the bite: a soft clip, levelled so it does not get louder */
+            float x = o * g;
+            x = x > 3.0f ? 3.0f : x < -3.0f ? -3.0f : x;
+            o = x * (27.0f + x * x) / (27.0f + 9.0f * x * x) / (1.0f + 0.35f * (g - 1.0f));
+        }
+        raw[i] = o;
+    }
+}
+
+/* ------------------------------------------------------------------ drums --- */
+/* an 808-like and a 909-like kit: kick, snare, clap, hats, tom, rim and cowbell, made from oscillators and noise. With
+ * MAP on KEYS the note chooses the sound (C kick, D snare ...); with it SINGLE every note plays the chosen sound, and
+ * the kick and the tom take their pitch from the note, so a kick is a bass */
+enum { DK_KICK, DK_SNARE, DK_CLAP, DK_HATC, DK_HATO, DK_TOM, DK_RIM, DK_COW, DK_N };
+static const char *const L_KIT[] = {"808", "909"};
+static const char *const L_SOUND[] = {"KICK", "SNARE", "CLAP", "HAT C", "HAT O", "TOM", "RIM", "COWBELL"};
+static const char *const L_MAP[] = {"SINGLE", "KEYS"};
+static const param_def DRUM_P[] = {
+    {"KIT", 1, SPK_ENUM, L_KIT},       {"SOUND", 7, SPK_ENUM, L_SOUND}, {"MAP", 1, SPK_ENUM, L_MAP},
+    {"TUNE", 100, SPK_BIP, 0},         {"DECAY", 100, SPK_NUM, 0},      {"TONE", 100, SPK_NUM, 0},
+    {"SNAP", 100, SPK_NUM, 0},         {"DRIVE", 100, SPK_NUM, 0},
+};
+static const uint8_t DRUM_KEYS[12] = {DK_KICK, DK_RIM, DK_SNARE, DK_CLAP, DK_TOM, DK_HATC,
+                                      DK_HATC, DK_TOM, DK_HATO, DK_TOM, DK_HATO, DK_COW};
+static const float HAT_FREQ[6] = {205.3f, 304.4f, 369.4f, 522.7f, 540.0f, 800.0f};
+
+static void drum_compile(eng_comp *c, const uint8_t *p, const wt_bank *wt)
+{
+    (void)wt;
+    c->drum.kit = p[0];
+    c->drum.snd = p[1];
+    c->drum.map = p[2];
+    c->drum.tune = dsp_exp2((float)((int)p[3] - 50) * (1.0f / 50.0f));   /* two octaves each way */
+    c->drum.decay = 0.25f + (float)p[4] * 0.025f;
+    c->drum.tone = (float)p[5] * 0.01f;
+    c->drum.snap = (float)p[6] * 0.01f;
+    c->drum.drive = (float)p[7] * 0.01f;
+}
+
+static void drum_start(eng_state *s, int note, uint32_t seed)
+{
+    int i;
+    s->drum.t = 0.0f;
+    for (i = 0; i < 6; i++)
+        s->drum.ph[i] = 0.0f;
+    s->drum.env = s->drum.env2 = s->drum.penv = 1.0f;
+    s->drum.f1 = s->drum.f2 = s->drum.f3 = 0.0f;
+    s->drum.rng = dsp_rand(seed, 0x4452u, (uint32_t)note, 0u) | 1u;
+    s->drum.snd = DRUM_KEYS[(note % 12 + 12) % 12];      /* used when the map is on keys */
+    s->drum.n = 0;
+}
+
+static float drum_noise(eng_state *s)
+{
+    uint32_t x = s->drum.rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s->drum.rng = x;
+    return (float)(int32_t)x * (1.0f / 2147483648.0f);
+}
+
+static float decay_coef(float tau)           /* the per-sample factor of an exponential with time constant tau seconds */
+{
+    return dsp_exp2(-1.4427f / (tau * DSP_RATE));
+}
+
+static void drum_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+{
+    const int snd = c->drum.map ? s->drum.snd : c->drum.snd, k909 = c->drum.kit;
+    const float dec = c->drum.decay * (1.0f + 0.5f * tmod), tune = c->drum.tune, tone = c->drum.tone, snap = c->drum.snap;
+    float f0, ca = 0.0f, cb = 0.0f, cp = 0.0f, drive = 1.0f + c->drum.drive * 5.0f;
+    uint32_t i;
+    (void)fenv;
+    switch (snd) {
+    case DK_KICK:
+        f0 = c->drum.map ? 48.0f / DSP_RATE * tune : inc * tune;
+        ca = decay_coef((k909 ? 0.30f : 0.55f) * dec);
+        cp = decay_coef(k909 ? 0.022f : 0.045f);
+        cb = decay_coef(0.004f);
+        break;
+    case DK_TOM:
+        f0 = c->drum.map ? 110.0f / DSP_RATE * tune : inc * tune;
+        ca = decay_coef((k909 ? 0.20f : 0.32f) * dec);
+        cp = decay_coef(0.05f);
+        cb = decay_coef(0.01f);
+        break;
+    case DK_SNARE:
+        f0 = (k909 ? 190.0f : 180.0f) / DSP_RATE * tune;
+        ca = decay_coef((k909 ? 0.07f : 0.09f) * dec);             /* the tone */
+        cb = decay_coef((k909 ? 0.20f : 0.17f) * dec);             /* the noise */
+        break;
+    case DK_CLAP:
+        f0 = 0.0f;
+        ca = decay_coef(0.004f);
+        cb = decay_coef((k909 ? 0.14f : 0.20f) * dec);
+        break;
+    case DK_HATC:
+    case DK_HATO:
+        f0 = tune * (k909 ? 1.08f : 1.0f);
+        ca = decay_coef((snd == DK_HATC ? 0.035f : 0.32f) * dec);
+        break;
+    case DK_RIM:
+        f0 = 1750.0f / DSP_RATE * tune;
+        ca = decay_coef(0.012f * dec);
+        break;
+    default:                                 /* the cowbell */
+        f0 = 540.0f / DSP_RATE * tune;
+        ca = decay_coef(0.22f * dec);
+        break;
+    }
+    for (i = 0; i < n; i++) {
+        float o = 0.0f, nz;
+        s->drum.t += 1.0f;
+        switch (snd) {
+        case DK_KICK:
+        case DK_TOM: {
+            const float depth = snd == DK_KICK ? (k909 ? 5.0f : 2.6f) * (0.35f + snap) : 1.1f * (0.4f + snap);
+            float f = f0 * (1.0f + depth * s->drum.penv);
+            s->drum.ph[0] = wrap(s->drum.ph[0] + (f > 0.45f ? 0.45f : f));
+            o = dsp_sin(s->drum.ph[0]) * s->drum.env;
+            if (tone > 0.0f)
+                o += tone * 0.5f * tri(s->drum.ph[0]) * s->drum.env;      /* a few harmonics: more body on a small speaker */
+            nz = drum_noise(s) * s->drum.env2 * snap * (snd == DK_KICK ? 0.6f : 0.25f);
+            o = (o + nz) * 0.9f;
+            s->drum.penv *= cp;
+            s->drum.env2 *= cb;
+            s->drum.env *= ca;
+            break;
+        }
+        case DK_SNARE:
+            s->drum.ph[0] = wrap(s->drum.ph[0] + f0);
+            s->drum.ph[1] = wrap(s->drum.ph[1] + f0 * 1.83f);
+            nz = drum_noise(s);
+            s->drum.f1 += (nz - s->drum.f1) * 0.25f;              /* the noise, high-passed */
+            nz -= s->drum.f1;
+            o = (1.0f - 0.5f * tone) * 0.55f * (dsp_sin(s->drum.ph[0]) + 0.6f * dsp_sin(s->drum.ph[1])) * s->drum.env * (0.5f + 0.5f * tone) * 1.6f +
+                nz * s->drum.env2 * (0.35f + 0.5f * (1.0f - tone)) * 1.2f + nz * snap * 0.4f * s->drum.env;
+            s->drum.env *= ca;
+            s->drum.env2 *= cb;
+            break;
+        case DK_CLAP: {
+            float band;
+            nz = drum_noise(s);
+            s->drum.f1 += (nz - s->drum.f1) * 0.08f;
+            s->drum.f2 += (nz - s->drum.f2) * 0.5f;
+            band = (s->drum.f2 - s->drum.f1) * 3.0f;                 /* a band of noise */
+            if (s->drum.n < 3 && s->drum.t >= (float)(s->drum.n + 1) * 0.011f * DSP_RATE) {
+                s->drum.n++;
+                s->drum.env = 1.0f;                                  /* the next of the slaps */
+            }
+            if (s->drum.n >= 3 && s->drum.t >= 3.0f * 0.011f * DSP_RATE && s->drum.env2 == 1.0f)
+                s->drum.env2 = 0.999f;
+            o = band * (s->drum.n < 3 ? s->drum.env : s->drum.env2 * (0.4f + 0.6f * tone)) * 1.1f;
+            if (s->drum.n < 3)
+                s->drum.env *= ca;
+            else
+                s->drum.env2 *= cb;
+            break;
+        }
+        case DK_HATC:
+        case DK_HATO: {
+            float m = 0.0f;
+            int j;
+            for (j = 0; j < 6; j++) {
+                float fr = HAT_FREQ[j] * f0 / DSP_RATE;
+                s->drum.ph[j] = wrap(s->drum.ph[j] + fr);
+                m += s->drum.ph[j] < 0.5f ? 1.0f : -1.0f;
+            }
+            nz = drum_noise(s);
+            m = m * (1.0f / 6.0f) * (1.0f - 0.5f * tone * (float)(k909 + 1)) + nz * (0.15f + 0.5f * tone * (float)(k909 + 1));
+            s->drum.f1 += (m - s->drum.f1) * 0.55f;                /* a high-pass */
+            o = (m - s->drum.f1) * s->drum.env * 0.8f * (1.0f + snap * 0.5f);
+            s->drum.env *= ca;
+            break;
+        }
+        case DK_RIM:
+            s->drum.ph[0] = wrap(s->drum.ph[0] + f0);
+            s->drum.ph[1] = wrap(s->drum.ph[1] + f0 * 0.26f);
+            o = (dsp_sin(s->drum.ph[0]) * 0.5f + dsp_sin(s->drum.ph[1]) * 0.8f + drum_noise(s) * 0.25f * snap) * s->drum.env;
+            s->drum.env *= ca;
+            break;
+        default: {                           /* cowbell */
+            float a, b;
+            s->drum.ph[0] = wrap(s->drum.ph[0] + f0);
+            s->drum.ph[1] = wrap(s->drum.ph[1] + f0 * 1.4815f);
+            a = (s->drum.ph[0] < 0.5f ? 1.0f : -1.0f) + (s->drum.ph[1] < 0.5f ? 1.0f : -1.0f);
+            s->drum.f1 += (a - s->drum.f1) * 0.18f;                /* a band-pass round the two */
+            s->drum.f2 += (s->drum.f1 - s->drum.f2) * 0.18f;
+            b = s->drum.f1 - s->drum.f2;
+            o = b * s->drum.env * (1.0f + tone) * 0.9f + a * 0.0f;
+            s->drum.env *= (s->drum.env > 0.35f ? ca * ca : ca);   /* a quick fall, then a ring */
+            break;
+        }
+        }
+        if (drive > 1.0f) {
+            float x = o * drive;
+            x = x > 3.0f ? 3.0f : x < -3.0f ? -3.0f : x;
+            o = x * (27.0f + x * x) / (27.0f + 9.0f * x * x) / (1.0f + 0.3f * (drive - 1.0f));
+        }
+        raw[i] = o;
+    }
+}
+
 const engine_def ENGINES[LC_NENGINES] = {
     {"SUBTRACTIVE", 6, SUB_P, sub_compile, sub_start, sub_render},
     {"FM", 11, FM_P, fm_compile, fm_start, fm_render},
     {"WAVETABLE", 7, WT_P, wt_compile, wt_start, wt_render},
     {"ADDITIVE", 18, ADD_P, add_compile, add_start, add_render},
     {"WAVESHAPER", 9, WS_P, ws_compile, ws_start, ws_render},
+    {"BASS", 9, BASS_P, bass_compile, bass_start, bass_render},
+    {"DRUMS", 8, DRUM_P, drum_compile, drum_start, drum_render},
 };

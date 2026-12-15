@@ -20,7 +20,7 @@ enum {
 #define LC_NENG_P 18
 #define LC_NP (LC_NCOMMON + LC_NENG_P)
 
-enum { EN_SUB, EN_FM, EN_WT, EN_ADD, EN_WS, LC_NENGINES };
+enum { EN_SUB, EN_FM, EN_WT, EN_ADD, EN_WS, EN_BASS, EN_DRUM, LC_NENGINES };
 enum { SPK_NUM, SPK_BIP, SPK_ENUM };         /* shown as the number, as the number less 50, or as a word */
 typedef struct {
     const char *name;                        /* as a knob's label */
@@ -30,7 +30,7 @@ typedef struct {
 } param_def;
 
 /* the wavetables: built once from recipes, so there are no tables to store in flash */
-#define WT_TABLES 8
+#define WT_TABLES 16
 #define WT_FRAMES 8
 #define WT_LEN 256
 typedef struct {
@@ -45,6 +45,8 @@ typedef union {
     struct { const int16_t *base; float pos, scan, det, mix, sub, oct2; } wt;
     struct { float h[16], bright, spread, norm; } add;
     struct { float lv[3], det, drive, bias, wet, envamt; int shape; } ws;
+    struct { int wave; float pw, det, mix, sub, bite, growl, punch, pdecay; } bass;
+    struct { int kit, snd, map; float tune, decay, tone, snap, drive; } drum;
 } eng_comp;
 
 typedef union {
@@ -53,6 +55,8 @@ typedef union {
     struct { float p1, p2, ps; } wt;
     struct { float ph[16]; } add;
     struct { float ph[3]; } ws;
+    struct { float p1, p2, ps, pg, penv; } bass;
+    struct { float t, ph[6], env, env2, penv, f1, f2, f3, f0; uint32_t rng; int snd, n; } drum;
 } eng_state;
 
 typedef struct {
@@ -73,7 +77,7 @@ typedef struct {
     uint8_t engine;
     uint8_t p[LC_NP];
 } preset_t;
-#define LC_NPRESET 26
+#define LC_NPRESET 60
 extern const preset_t PRESETS[LC_NPRESET];
 const param_def *param_def_of(int engine, int idx);   /* idx 0 .. LC_NP-1; 0 when the engine has no such parameter */
 int preset_first(int engine);                         /* the first preset of an engine */

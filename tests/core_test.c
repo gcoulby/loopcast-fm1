@@ -45,7 +45,7 @@ static uint32_t hash_floats(uint32_t h, const float *x, size_t n)
 static struct {
     char name[48];
     uint32_t hash;
-} results[64];
+} results[160];
 static int nresults;
 
 static void record(const char *name, uint32_t h)
@@ -758,13 +758,15 @@ static void test_presets(void)
         lc_init(&s);
         lc_patch_set(&s, 0, PRESETS[i].engine, PRESETS[i].p);
         run(&s, chord, 8, 1.2f, &r);
+        if (r.bad || r.peak <= 0.005f || r.peak >= 2.0f)
+            printf("  preset %s: peak %.4f%s\n", PRESETS[i].name, r.peak, r.bad ? ", not finite" : "");
         ok &= !r.bad && r.peak > 0.005f && r.peak < 2.0f;
         for (j = 0; PRESETS[i].name[j] && j < 20; j++)
             name[7 + j] = PRESETS[i].name[j] == ' ' ? '_' : PRESETS[i].name[j];
         name[7 + j] = 0;
         record(name, r.hash);
     }
-    check(ok, "every preset (all five engines) plays a chord, audible, finite and within bounds");
+    check(ok, "every preset (all engines) plays a chord, audible, finite and within bounds");
 }
 
 static int compare_golden(const char *path, int update)

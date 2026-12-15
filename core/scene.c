@@ -108,6 +108,22 @@ static lc_voice *oldest(lc_pool *pl, int ch)    /* ch < 0: any channel */
     return best;
 }
 
+/* brings a channel's compiled patch up to date with its parameters */
+static void ch_compile(lc_scene *s, int ch)
+{
+    lc_channel *c = &s->ch[ch];
+    uint8_t eff[LC_NP];
+    int i;
+    if (c->ver == c->comp_ver)
+        return;
+    c->comp_ver = c->ver;
+    for (i = 0; i < LC_NP; i++)
+        eff[i] = c->p[i];
+    if (c->lock_id < LC_NP)                  /* a step's parameter lock stands in for the patch's value */
+        eff[c->lock_id] = c->lock_val;
+    vox_compile(&c->comp, c->engine, eff, &s->wt);
+}
+
 void lc_note_on(lc_scene *s, int ch, int note, float vel)
 {
     lc_pool *pl;
@@ -117,6 +133,7 @@ void lc_note_on(lc_scene *s, int ch, int note, float vel)
     if (ch < 0 || ch >= LC_CHANNELS)
         return;
     c = &s->ch[ch];
+    ch_compile(s, ch);
     pl = &s->pool[lc_core_of(ch)];
     for (i = 0; i < LC_POOL; i++) {
         lc_voice *u = &pl->v[i];
@@ -207,15 +224,7 @@ void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
     float gl, gr;
     uint32_t k, at;
     int i;
-    if (c->ver != c->comp_ver) {
-        uint8_t eff[LC_NP];
-        c->comp_ver = c->ver;
-        for (i = 0; i < LC_NP; i++)
-            eff[i] = c->p[i];
-        if (c->lock_id < LC_NP)              /* a step's parameter lock stands in for the patch's value */
-            eff[c->lock_id] = c->lock_val;
-        vox_compile(&c->comp, c->engine, eff, &s->wt);
-    }
+    ch_compile(s, ch);
     for (k = 0; k < n; k++)
         c->tl[k] = 0.0f;
     for (at = 0; at < n; at += STEP) {           /* the voices run even when muted, so unmuting joins in time */
