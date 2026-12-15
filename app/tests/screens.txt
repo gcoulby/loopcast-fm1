@@ -9,11 +9,10 @@ tap PLAY
 wait 2600
 expect playing 1
 shot playing.png
-# an FM electric piano on channel 2, and its pages
-turn SELECT 1
-turn ALGO 1
+# an FM electric piano on channel 3: EDIT opens the menu, SELECT walks through the instrument's sections
+turn SELECT 2
 wait 100
-expect eng1 1
+expect eng2 1
 tap EDIT
 wait 300
 expect page 6
@@ -21,10 +20,12 @@ shot menu.png
 tap EDIT
 wait 1000
 expect page 18
+shot presets.png
+turn SELECT 1
+wait 600
+expect page 20
 shot engine.png
-tap EDIT
-tap EDIT
-tap EDIT
+turn SELECT 3
 wait 300
 expect page 1
 shot filter.png
@@ -34,21 +35,22 @@ shot envelope.png
 tap LFO
 wait 300
 shot lfo.png
-# the sequencer: four patterns in view, the white keys are the steps
+# the sequencer: SEQ opens the notes; the white keys are the steps; the pattern view has all four
 tap SEQ
 wait 400
-expect page 7
-shot sequencer.png
+expect page 8
 key 2 down 90
 wait 200
 shot step-hold.png
 key 6 down 90
 key 6 up
 key 2 up
+wait 300
+shot step.png
 tap SEQ
 wait 300
-expect page 8
-shot step.png
+expect page 7
+shot sequencer.png
 tap SEQ
 wait 300
 expect page 9
@@ -121,5 +123,5 @@ tap HOME
 turn SELECT 1
 tap HOME
 wait 300
-expect mute2 1
+expect mute3 1
 shot muted.png

@@ -122,7 +122,16 @@ static void core1_job(uint32_t n)        /* runs on the second core, or on the f
     job_ticks += plat_ticks24() - t0;
 }
 
-/* n frames: each core's channels, summed and soft-clipped; hold silences the output (a print's pre-roll pass) */
+/* the master bus: clean up to 0.8, then a curve that bends towards full scale and never passes it */
+static float bus_limit(float x)
+{
+    const float a = x < 0.0f ? -x : x, t = (a - 0.8f) * 5.0f;
+    if (a <= 0.8f)
+        return x;
+    return (x < 0.0f ? -1.0f : 1.0f) * (0.8f + 0.2f * t / (1.0f + t));
+}
+
+/* n frames: each core's channels, summed and limited; hold silences the output (a print's pre-roll pass) */
 static void render_chunk(int32_t *lr, uint32_t n, float gain, int hold, uint32_t *t_c0)
 {
     uint32_t i, t0;
@@ -140,10 +149,8 @@ static void render_chunk(int32_t *lr, uint32_t n, float gain, int hold, uint32_t
     for (i = 0; i < n; i++) {
         float l = mix_l[0][i] + mix_l[1][i], r = mix_r[0][i] + mix_r[1][i];
         gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
-        l = fm_clampf(l, -1.0f, 1.0f);
-        r = fm_clampf(r, -1.0f, 1.0f);
-        l = l * (1.5f - 0.5f * l * l);   /* a soft clip: full scale is reached with no slope */
-        r = r * (1.5f - 0.5f * r * r);
+        l = bus_limit(l);
+        r = bus_limit(r);
         lr[2 * i] = hold ? 0 : (int32_t)(l * gain_now);
         lr[2 * i + 1] = hold ? 0 : (int32_t)(r * gain_now);
     }
@@ -376,8 +383,13 @@ static struct {
     uint8_t spage;                       /* the sequencer shows steps 1 to 16 (0) or 17 to 32 (1) */
     int8_t held_step;                    /* the step key held, or -1; a key played meanwhile sets its note */
     int8_t held_key;                     /* which key that is */
+    uint8_t step_was;                    /* the held step was already the one being edited */
     uint8_t step_noted;                  /* a note was set while it was held: its release does not toggle */
-    uint8_t menu;                        /* the EDIT menu's highlighted entry */
+    uint8_t edit;                        /* EDIT: 0 not editing, 1 choosing what to edit, 2 choosing a section of it */
+    uint8_t menu;                        /* what is being edited: the EDIT menu's highlighted entry */
+    uint8_t sec[3];                      /* the section last open in each part of the menu */
+    uint32_t pend_until;                 /* a pattern action is waiting for a second turn to confirm it */
+    int8_t pend;                         /* which action: 1 clear, -1 copy the pattern before */
     uint32_t warn_until;                 /* a warning about unsaved changes is waiting for a second turn */
     uint8_t rec, play;                   /* REC armed; PLAY asked for */
     uint8_t last_note;                   /* the note a rest becomes when the NOTE knob first turns */
@@ -536,13 +548,14 @@ static void select_channel(int c)
 /* the pages of four knobs: a page button opens them, pressing it again steps through its pages. EDIT opens a menu of
  * what to edit; HOME goes back to the decks */
 enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_MENU, PG_SEQV, PG_STEP, PG_LOCK, PG_SCENES, PG_GLO,
-       PG_SCALE, PG_CHORD, PG_FXD, PG_FXM, PG_FXL, PG_FXR, PG_ENG0, NPG = PG_ENG0 + 5 };
+       PG_SCALE, PG_CHORD, PG_FXD, PG_FXM, PG_FXL, PG_FXR, PG_PRESET, PG_OUT, PG_ENG0, NPG = PG_ENG0 + 5 };
 #define NOP 255u
-#define NMENU 5
+#define NMENU 3
 static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO", "EDIT", "SEQUENCE", "STEP",
-                                           "LOCK", "SCENES", "SETTINGS", "SCALE", "CHORD", "DRIVE", "MOD", "DELAY", "REVERB",
-                                           "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
+                                           "LOCK", "SCENES", "SETTINGS", "SCALE", "ARP", "DRIVE", "MOD", "DELAY", "REVERB",
+                                           "PRESET", "OUTPUT", "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
 static int is_seq_page(int p) { return p >= PG_SEQV && p <= PG_LOCK; }
+static int draws_list(void) { return ui.page == PG_PRESET || (ui.edit == 2 && ui.menu == 0); }   /* the area is a list, not the decks */
 static int is_custom(int p) { return p >= PG_MENU && p < PG_ENG0; }
 static int page_id(int page, int k)      /* the parameter on a page's knob, or NOP */
 {
@@ -591,8 +604,29 @@ static void param_step(int c, int id, int32_t e)
 static const char *const PRINT_NAME[6] = {"OFF", "MIX", "STEM 1", "STEM 2", "STEM 3", "STEM 4"};
 static const char *const BARS_NAME[3] = {"1 BAR", "2 BARS", "4 BARS"};
 static const char *const ROOT_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-static const char *const MENU_NAME[NMENU] = {"INSTRUMENT", "SEQUENCE", "SCENE", "EFFECTS", "KEYS"};
-static const uint8_t MENU_FIRST[NMENU] = {PG_ENG0, PG_SEQV, PG_SCENES, PG_FXD, PG_SCALE};
+static const char *const MENU_NAME[NMENU] = {"INSTRUMENT", "SEQUENCE", "SCENE"};
+
+/* what each part of the EDIT menu holds: a list of sections, each a page of four knobs. The instrument's list runs
+ * preset, the engine's pages, filter, envelopes, LFO, the four effects, then the output */
+static int sec_count(int cat)
+{
+    return cat == 0 ? 1 + eng_pages() + 10 : cat == 1 ? 4 : 3;
+}
+static int sec_page(int cat, int i)
+{
+    static const uint8_t INS[10] = {PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_FXD, PG_FXM, PG_FXL, PG_FXR, PG_OUT};
+    static const uint8_t SEQ[4] = {PG_STEP, PG_SEQV, PG_LOCK, PG_CHORD};
+    static const uint8_t SCN[3] = {PG_SCENES, PG_GLO, PG_SCALE};
+    if (cat == 1)
+        return SEQ[i];
+    if (cat == 2)
+        return SCN[i];
+    if (i == 0)
+        return PG_PRESET;
+    if (i <= eng_pages())
+        return PG_ENG0 + i - 1;
+    return INS[i - 1 - eng_pages()];
+}
 static int is_fx_page(int p) { return p >= PG_FXD && p <= PG_FXR; }
 
 static seq_pat *cur_pat(int c) { return &seq.song.trk[c].pat[seq.song.trk[c].cur]; }
@@ -726,10 +760,19 @@ static void pattern_blank(seq_pat *pt)
     }
 }
 
-static void pattern_action(int c, int32_t e)     /* up: empty the pattern; down: copy the one before it over it */
+static void pattern_action(int c, int32_t e)     /* up: empty the pattern; down: copy the one before it over it; each asks twice */
 {
     seq_trk *t = &seq.song.trk[c];
-    if (e > 0) {
+    const int dir = e > 0 ? 1 : -1;
+    const uint32_t now = plat_ms();
+    if (ui.pend != dir || now >= ui.pend_until) {
+        ui.pend = (int8_t)dir;
+        ui.pend_until = now + 3000u;
+        app_say(dir > 0 ? "CLEAR PATTERN?" : "COPY PREVIOUS?", "TURN AGAIN");
+        return;
+    }
+    ui.pend = 0;
+    if (dir > 0) {
         pattern_blank(&t->pat[t->cur]);
         app_say("PATTERN", "CLEARED");
     } else {
@@ -747,9 +790,10 @@ static void scene_say(void)
     app_say("SCENE", t);
 }
 
-static void scene_turn(int32_t e)        /* the next or last scene in the list; the one that was loaded is replaced */
+static int genre_of(int slot) { return slot < LC_NFACTORY ? lc_factory_genre(slot) : LC_NGENRE; }
+
+static void scene_goto(int n)            /* the scene at place n; one that has been edited asks for a second try first */
 {
-    int n = (int)clamp((int32_t)cur_slot + e, 0, NSLOT - 1);
     if (n == cur_slot)
         return;
     if (set_dirty && plat_ms() >= ui.warn_until) {
@@ -759,6 +803,23 @@ static void scene_turn(int32_t e)        /* the next or last scene in the list; 
     }
     scene_select(n);
     scene_say();
+}
+
+static void scene_turn(int32_t e)        /* the next or last scene in the list */
+{
+    scene_goto((int)clamp((int32_t)cur_slot + e, 0, NSLOT - 1));
+}
+
+static void genre_step(int32_t e)        /* PRESET on the scene pages: the first scene of the next or last genre; the player's own come last */
+{
+    int g = (int)clamp((int32_t)genre_of(cur_slot) + (e < 0 ? -1 : 1), 0, LC_NGENRE), n = LC_NFACTORY;
+    if (g == genre_of(cur_slot))
+        return;
+    if (g < LC_NGENRE)
+        for (n = 0; n < LC_NFACTORY && lc_factory_genre(n) != g; n++)
+            ;
+    app_say("GENRE", lc_genre_name(g));
+    scene_goto(n);
 }
 
 static void scene_save(void)             /* SAVE: the scene into the player's place chosen on the scene page */
@@ -788,6 +849,23 @@ static void scene_save(void)             /* SAVE: the scene into the player's pl
     app_say("SAVED", t);
 }
 
+static void preset_step(int32_t e);
+static void engine_step(int32_t e);
+static void page_show(int page);
+
+static void edit_nav(int32_t e)          /* SELECT while editing: through the menu, or through the sections of one part of it */
+{
+    if (ui.edit == 2) {
+        int s = (int)clamp((int32_t)ui.sec[ui.menu] + e, 0, sec_count(ui.menu) - 1);
+        ui.sec[ui.menu] = (uint8_t)s;
+        page_show(sec_page(ui.menu, s));
+    } else {
+        ui.menu = (uint8_t)clamp((int32_t)ui.menu + e, 0, NMENU - 1);
+        app_say("EDIT", MENU_NAME[ui.menu]);
+        ui.redraw = 1;
+    }
+}
+
 static void seq_knob(int k, int32_t e)   /* the pages that are not a patch: the menu, the sequencer, the scene, keys and effects */
 {
     int c = glob.sel;
@@ -798,12 +876,23 @@ static void seq_knob(int k, int32_t e)   /* the pages that are not a patch: the 
         ui.cursor = (uint8_t)(pt->length - 1);
     st = cur_step(c);
     if (ui.page == PG_MENU) {
-        if (k == 0) {
-            ui.menu = (uint8_t)clamp((int32_t)ui.menu + e, 0, NMENU - 1);
-            app_say("EDIT", MENU_NAME[ui.menu]);
-        } else {
+        if (k == 0)
+            edit_nav(e);
+        else
             home_knob(k - 1, e);
-        }
+        return;
+    }
+    if (ui.page == PG_PRESET) {
+        if (k == 0)
+            engine_step(e);
+        else if (k == 1)
+            preset_step(e);
+        else
+            home_knob(k - 2, e);
+        return;
+    }
+    if (ui.page == PG_OUT) {
+        home_knob(k, e);
         return;
     }
     if (is_fx_page(ui.page)) {
@@ -970,6 +1059,31 @@ static void knob_card(int k, char *label, char *value, int32_t *fill)   /* what 
         } else {
             home_card(k - 1, label, value, fill);
         }
+    } else if (ui.page == PG_PRESET) {
+        label[0] = 0;
+        if (k == 0) {
+            text_cat(label, "TYPE");
+            text_cat(value, ENGINES[set.eng[c]].name);
+            *fill = (set.eng[c] + 1) * 46 / LC_NENGINES;
+        } else if (k == 1) {
+            int n = 0, at = 0, p = preset_first(set.eng[c]), first = p;
+            do {
+                n++;
+                if (p == set.preset[c])
+                    at = n;
+                p = preset_next(set.eng[c], p, 1);
+            } while (p != first && n < LC_NPRESET);
+            text_cat(label, "PRESET");
+            int_text(at, value);
+            text_cat(value, "/");
+            int_text(n, junk);
+            text_cat(value, junk);
+            *fill = at * 46 / n;
+        } else {
+            home_card(k - 2, label, value, fill);
+        }
+    } else if (ui.page == PG_OUT) {
+        home_card(k, label, value, fill);
     } else if (is_fx_page(ui.page)) {
         int id = (ui.page - PG_FXD) * 4 + k;
         const fx_def *d = &FX_PARAMS[id];
@@ -981,7 +1095,7 @@ static void knob_card(int k, char *label, char *value, int32_t *fill)   /* what 
             int_text(set.fx[c][id], value);
         *fill = set.fx[c][id] * 46 / d->max;
     } else if (ui.page == PG_SEQV) {
-        static const char *const L[4] = {"PAT", "STEPS", "PAGE", "CLR/CPY"};
+        static const char *const L[4] = {"PAT", "STEPS", "PAGE", "ACTION"};
         label[0] = 0;
         text_cat(label, L[k]);
         if (k == 0) {
@@ -994,7 +1108,7 @@ static void knob_card(int k, char *label, char *value, int32_t *fill)   /* what 
             int_text(ui.spage + 1, value);
             *fill = pt->length > 16 ? (ui.spage + 1) * 23 : 0;
         } else {
-            text_cat(value, "+/-");
+            text_cat(value, "+CLR -CPY");
         }
     } else if (ui.page == PG_STEP) {
         static const char *const L[4] = {"NOTE", "VEL", "GATE", "STEP"};
@@ -1119,35 +1233,33 @@ static void page_show(int page)
     }
 }
 
-static int next_page(int p)              /* the page EDIT goes to from here: on through the group, then the menu */
+static void page_edit(void)              /* EDIT: the menu of what to edit; then a part of it and its sections; then back */
 {
-    int n = eng_pages();
-    if (p >= PG_ENG0)
-        return p - PG_ENG0 + 1 < n ? p + 1 : PG_FILTER;
-    switch (p) {
-    case PG_FILTER: return PG_FILT2;
-    case PG_FILT2: return PG_AENV;
-    case PG_AENV: return PG_FENV;
-    case PG_FENV: return PG_LFO;
-    case PG_SEQV: return PG_STEP;
-    case PG_STEP: return PG_LOCK;
-    case PG_SCENES: return PG_GLO;
-    case PG_SCALE: return PG_CHORD;
-    case PG_FXD: return PG_FXM;
-    case PG_FXM: return PG_FXL;
-    case PG_FXL: return PG_FXR;
-    default: return PG_MENU;
+    if (ui.edit == 1) {
+        ui.edit = 2;
+        if (ui.sec[ui.menu] >= sec_count(ui.menu))
+            ui.sec[ui.menu] = 0;
+        page_show(sec_page(ui.menu, ui.sec[ui.menu]));
+    } else {
+        ui.edit = 1;
+        page_show(PG_MENU);
     }
 }
 
-static void page_edit(void)              /* EDIT: the menu of what to edit; in a group, the next page of it */
+static void page_edit_start(void)        /* EDIT from anywhere else opens the menu */
 {
-    if (ui.page == PG_HOME)
+    if (ui.edit)
+        page_edit();
+    else {
+        ui.edit = 1;
         page_show(PG_MENU);
-    else if (ui.page == PG_MENU)
-        page_show(MENU_FIRST[ui.menu]);
-    else
-        page_show(next_page(ui.page));
+    }
+}
+
+static void page_go(int page)            /* a page button: the page, and the menu is left */
+{
+    ui.edit = 0;
+    page_show(page);
 }
 
 static void preset_load(int c, int n)    /* a preset into a channel, and with it the preset's engine */
@@ -1250,14 +1362,15 @@ static void key_down(uint32_t k)
     uint32_t v = touch_vel(k);
     int32_t played = clamp(53 + (int32_t)k + 12 * glob.octave, 0, 127);
     ui.vel[k] = (uint8_t)v;
-    if (is_seq_page(ui.page)) {
+    if (is_seq_page(ui.page) && !ui.rec) {   /* with REC armed the keys play and record instead */
         seq_pat *pt = cur_pat(c);
-        if (ui.held_step < 0 && wi >= 0) {   /* a step key: held, it waits for a note; tapped, it toggles the step */
+        if (ui.held_step < 0 && wi >= 0) {   /* a step key: held, it waits for a note; tapped, it selects the step */
             int step = ui.spage * 16 + wi;
             if (step < pt->length) {
                 ui.held_step = (int8_t)step;
                 ui.held_key = (int8_t)k;
                 ui.step_noted = 0;
+                ui.step_was = ui.cursor == step;
                 ui.cursor = (uint8_t)step;
                 ui.key_n[k] = 0;
             }
@@ -1294,12 +1407,14 @@ static void key_up(uint32_t k)
     uint32_t i;
     if (ui.held_step >= 0 && (int)k == ui.held_key) {
         seq_step *st = &cur_pat(glob.sel)->s[ui.held_step];
-        if (!ui.step_noted && is_seq_page(ui.page)) {
-            if (st->note)
-                st->note = 0;
-            else
+        if (!ui.step_noted && is_seq_page(ui.page)) {   /* a tap: an empty step gets a note; a step with one is selected, and cleared by a second tap */
+            if (!st->note) {
                 st->note = ui.last_note ? ui.last_note : (uint8_t)(60 + seq.song.root);
-            set_dirty = 1;
+                set_dirty = 1;
+            } else if (ui.step_was) {
+                st->note = 0;
+                set_dirty = 1;
+            }
         }
         ui.held_step = -1;
         ui.held_key = -1;
@@ -1366,23 +1481,23 @@ static void input(void)
             if (ui.page == PG_HOME)
                 mute_toggle();           /* HOME again, on the home page: mute the channel */
             else
-                page_show(PG_HOME);
+                page_go(PG_HOME);
         } else if (k == B_EDIT)
-            page_edit();
+            page_edit_start();
         else if (k == B_ENV)
-            page_show(ui.page == PG_AENV ? PG_FENV : PG_AENV);
+            page_go(ui.page == PG_AENV ? PG_FENV : PG_AENV);
         else if (k == B_LFO)
-            page_show(PG_LFO);
+            page_go(PG_LFO);
         else if (k == B_FX)
-            page_show(is_fx_page(ui.page) && ui.page != PG_FXR ? ui.page + 1 : PG_FXD);
+            page_go(is_fx_page(ui.page) && ui.page != PG_FXR ? ui.page + 1 : PG_FXD);
         else if (k == B_SEQ)
-            page_show(is_seq_page(ui.page) ? next_page(ui.page) == PG_MENU ? PG_SEQV : next_page(ui.page) : PG_SEQV);
+            page_go(!ui.edit && is_seq_page(ui.page) ? ui.page == PG_STEP ? PG_SEQV : ui.page == PG_SEQV ? PG_LOCK : PG_STEP : PG_STEP);
         else if (k == B_GLO)
-            page_show(ui.page == PG_SCENES ? PG_GLO : PG_SCENES);
+            page_go(!ui.edit && ui.page == PG_SCENES ? PG_GLO : PG_SCENES);
         else if (k == B_SEL)
-            page_show(PG_SCALE);
+            page_go(PG_SCALE);
         else if (k == B_ARP)
-            page_show(PG_CHORD);
+            page_go(PG_CHORD);
         else if (k == B_PLAY)
             transport_toggle();
         else if (k == B_REC)
@@ -1399,10 +1514,14 @@ static void input(void)
         ui.turns[k] += e;
         ui.turned_at[k] = plat_ms();
         ui.redraw = 1;
-        if (k == EN_SELECT) {
+        if (k == EN_SELECT && ui.edit) {
+            edit_nav(e);
+        } else if (k == EN_SELECT) {
             select_channel((int)clamp((int32_t)glob.sel + e, 0, LC_CHANNELS - 1));
         } else if (k >= EN_K1 && k <= EN_K4) {
             knob((int)(k - EN_K1), e);
+        } else if (k == EN_PRESET && (ui.page == PG_SCENES || ui.page == PG_GLO)) {
+            genre_step(e);
         } else if (k == EN_PRESET) {
             preset_step(e);
         } else if (k == EN_ALGO) {
@@ -1691,10 +1810,11 @@ static void draw_scenes(void)
         slot_text(slot, t);
         px_text(8, y + 5, 2, t, col);
         px_text(46, y + 5, 2, name, on ? C_WHITE : col);
+        px_text(196, y + 2, 1, lc_genre_name(genre_of(slot)), on ? C_WHITE : TAG);
         if (user && u == save_to)
-            px_text(196, y + 7, 1, "SAVE TO", C_HI);
+            px_text(196, y + 8, 1, "SAVE TO", C_HI);
         if (on && set_dirty)
-            px_text(196, y + 13, 1, "EDITED", C_HI);
+            px_text(196, y + 14, 1, "EDITED", C_HI);
     }
     cv_blit(0, 30 + 78 * (uint32_t)band);
     }
@@ -1703,24 +1823,79 @@ static void draw_scenes(void)
 /* the EDIT menu: what to edit, with a hint of what is in each */
 static void draw_menu(void)
 {
-    static const char *const HINT[NMENU] = {"ENGINE FILTER ENVELOPES LFO", "PATTERNS STEPS NOTES LOCKS",
-                                            "SCENES LOAD SAVE TEMPO PRINT", "DRIVE MOD DELAY REVERB", "SCALE ROOT CHORD"};
+    static const char *const HINT[NMENU] = {"PRESET SOUND FILTER ENVELOPES LFO EFFECTS",
+                                            "NOTES PATTERNS LOCKS ARP", "SCENES TEMPO PRINT SCALE ROOT"};
     int r, band;
     for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
     cv_begin(240, 78, BG);
     cv_oy = -78 * band;
-    for (r = 0; r < NMENU; r++) {
-        const int32_t y = r * 31;
+    for (r = 0; r < NMENU; r++) {   /* each entry is 50 px tall: the three fill the area */
+        const int32_t y = r * 50;
         const int on = r == ui.menu;
         if (on) {
-            cv_rect(0, y, 240, 29, CARD_BG);
-            cv_rect(0, y, 4, 29, CH_COL[glob.sel]);
+            cv_rect(0, y, 240, 46, CARD_BG);
+            cv_rect(0, y, 4, 46, CH_COL[glob.sel]);
         }
-        px_text(14, y + 3, 3, MENU_NAME[r], on ? C_WHITE : shade(CH_COL[glob.sel], 11));
-        px_text(14, y + 21, 1, HINT[r], on ? C_HI : TAG);
+        px_text(14, y + 8, 3, MENU_NAME[r], on ? C_WHITE : shade(CH_COL[glob.sel], 11));
+        px_text(14, y + 30, 1, HINT[r], on ? C_HI : TAG);
     }
     cv_blit(0, 30 + 78 * (uint32_t)band);
     }
+}
+
+/* a list of names with one highlighted, seven rows in view: the instrument's sections, or an engine's presets */
+static void draw_rows(int count, int cur, const char *(*name)(int, char *))
+{
+    int first = clamp(cur - 3, 0, count > 7 ? count - 7 : 0), r, band;
+    for (band = 0; band < 2; band++) {          /* two bands: the canvas is not tall enough for the whole area */
+        cv_begin(240, 78, BG);
+        cv_oy = -78 * band;
+        for (r = 0; r < 7 && first + r < count; r++) {
+            const int i = first + r, on = i == cur;
+            char buf[16];
+            const int32_t y = r * 22;
+            if (on) {
+                cv_rect(0, y, 240, 20, CARD_BG);
+                cv_rect(0, y, 4, 20, CH_COL[glob.sel]);
+            }
+            px_text(12, y + 5, 2, name(i, buf), on ? C_WHITE : shade(CH_COL[glob.sel], 11));
+        }
+        cv_blit(0, 30 + 78 * (uint32_t)band);
+    }
+}
+
+static const char *sec_name(int i, char *buf)
+{
+    const int page = sec_page(0, i);
+    buf[0] = 0;
+    if (page >= PG_ENG0) {
+        text_cat(buf, ENGINES[set.eng[glob.sel]].name);
+        if (eng_pages() > 1) {
+            char n[4];
+            text_cat(buf, " ");
+            int_text(page - PG_ENG0 + 1, n);
+            text_cat(buf, n);
+        }
+    } else {
+        text_cat(buf, page >= PG_FXD && page <= PG_FXR ? "FX " : "");
+        text_cat(buf, PAGE_NAME[page]);
+    }
+    return buf;
+}
+
+static uint8_t plist[LC_NPRESET];        /* the presets of the selected channel's engine, in order */
+static int plist_n;
+static const char *plist_name(int i, char *buf) { (void)buf; return PRESETS[plist[i]].name; }
+
+static void plist_build(void)
+{
+    const int e = set.eng[glob.sel];
+    int p = preset_first(e), first = p;
+    plist_n = 0;
+    do {
+        plist[plist_n++] = (uint8_t)p;
+        p = preset_next(e, p, 1);
+    } while (p != first && plist_n < LC_NPRESET);
 }
 
 static void draw(void)
@@ -1801,6 +1976,15 @@ static void draw(void)
         draw_scenes();
     else if (ui.page == PG_MENU)
         draw_menu();
+    else if (ui.page == PG_PRESET) {
+        int i, at = 0;
+        plist_build();
+        for (i = 0; i < plist_n; i++)
+            if (plist[i] == set.preset[glob.sel])
+                at = i;
+        draw_rows(plist_n, at, plist_name);
+    } else if (ui.edit == 2 && ui.menu == 0)
+        draw_rows(sec_count(0), ui.sec[0], sec_name);
     else
         for (c = 0; c < LC_CHANNELS; c++)
             draw_cell(c);
@@ -1911,7 +2095,7 @@ void app_frame(void)
             ui.redraw = 0;
             draw();
         } else {
-            if (!is_seq_page(ui.page) && ui.page != PG_SCENES && ui.page != PG_MENU)
+            if (!is_seq_page(ui.page) && ui.page != PG_SCENES && ui.page != PG_MENU && !draws_list())
                 for (i = 0; i < LC_CHANNELS; i++)
                     if (moving[i] && now - ui.cell_at[i] >= 50u)
                         draw_cell((int)i);
@@ -1970,6 +2154,10 @@ int app_expect(const char *what, int *got)
         *got = ui.spage;
     else if (!strcmp(what, "menu"))
         *got = ui.menu;
+    else if (!strcmp(what, "edit"))
+        *got = ui.edit;
+    else if (!strcmp(what, "sec"))
+        *got = ui.sec[ui.menu];
     else if (!strcmp(what, "held"))
         *got = ui.held_step;
     else if (!strcmp(what, "notes0"))        /* the notes in the selected channel's pattern */

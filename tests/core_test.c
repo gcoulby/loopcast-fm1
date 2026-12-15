@@ -731,8 +731,9 @@ static void test_factory(void)
         seq_init(&q);
         lc_scene_apply(&sc, &d);
         q.song = d.song;
-        play_song(&q, &sc, trans, DSP_RATE * 6, &r);
-        if (r.bad || r.peak > 1.6f)
+        play_song(&q, &sc, trans, DSP_RATE * 16, &r);
+        printf("  scene %s peak %.3f\n", lc_factory_name(n), r.peak);
+        if (r.bad || r.peak > 0.95f)
             bad_audio++;
         if (r.peak < 0.02f)
             silent++;

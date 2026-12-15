@@ -33,61 +33,90 @@ turn K1 -5
 turn K2 5
 turn K3 -9
 wait 300
-expect level1 70
+expect level1 89
 expect pan1 60
 expect trans1 -9
-expect level0 80
+expect level0 89
 # the voice cap, on the home page
 expect cap1 6
 turn K4 -2
 wait 30
 expect cap1 4
-# EDIT opens a menu of what to edit; EDIT again goes in, and steps through the group, then back to the menu
+# EDIT opens a menu; EDIT again goes into the part chosen; SELECT then walks through its sections, the knobs edit each
 tap EDIT
 wait 30
 expect page 6
+expect edit 1
 expect menu 0
 tap EDIT
 wait 30
+expect edit 2
 expect page 18
-expect p17 1
+turn SELECT 1
+wait 30
+expect sec 1
+expect page 20
+expect p17 45
 turn K1 1
 wait 30
-expect p17 2
-tap EDIT
-wait 30
-expect page 19
-tap EDIT
+expect p17 47
+turn SELECT 1
+turn SELECT 1
+turn SELECT 1
 wait 30
 expect page 1
+expect sec 4
+expect sel 1
 turn K1 5
 wait 30
-expect p0 40
-tap EDIT
+expect p0 48
+turn SELECT 1
 wait 30
 expect page 2
-tap EDIT
+turn SELECT 1
 wait 30
 expect page 3
-tap EDIT
+turn SELECT 3
+wait 30
+expect page 14
+turn SELECT 20
+wait 30
+expect page 19
+expect sec 13
+# EDIT goes back up to the menu, where SELECT chooses the part
 tap EDIT
 wait 30
-expect page 5
-tap EDIT
-wait 30
+expect edit 1
 expect page 6
+turn SELECT 1
+wait 30
+expect menu 1
+expect sel 1
+tap EDIT
+wait 30
+expect page 8
+turn SELECT 1
+wait 30
+expect page 7
+turn SELECT -1
+wait 30
+tap EDIT
+wait 30
+expect edit 1
 # the menu's own knobs: K1 chooses, K2 to K4 are level, pan and transpose
-turn K1 2
+turn K1 1
 wait 30
 expect menu 2
 turn K2 -3
 wait 30
-expect level1 64
+expect level1 83
 turn K1 -9
 wait 30
 expect menu 0
+# a page button leaves the menu
 tap ENV
 wait 30
+expect edit 0
 expect page 3
 tap ENV
 wait 30
@@ -102,18 +131,15 @@ expect mute1 0
 # PRESET steps through the engine's patches, ALGORITHM changes engine
 turn PRESET 1
 wait 30
-expect preset1 2
-expect p0 25
+expect preset1 28
+expect p0 45
 turn ALGO 1
 wait 30
-expect eng1 1
-expect preset1 8
-expect p0 85
-turn ALGO 1
-turn ALGO 1
-turn ALGO 1
-wait 30
-expect eng1 4
+expect eng1 6
+expect preset1 34
+expect p0 100
+turn ALGO -1
+turn ALGO -1
 turn ALGO -1
 turn ALGO -1
 turn ALGO -1
@@ -130,31 +156,29 @@ tap OCT+
 wait 30
 expect octave 1
 expect dirty 1
-tap EDIT
-tap EDIT
-tap EDIT
-tap EDIT
+tap ENV
+wait 30
 turn K1 5
 wait 30
-expect p0 52
+expect p5 65
 # SAVE keeps the scene in the first empty place of the player's, which the scene page names
 tap SAVE
 wait 30
 expect dirty 0
 expect store_writes 2
-expect slot 12
+expect slot 19
 expect used 1
 reboot
 wait 600
-expect slot 12
+expect slot 19
 expect sel 1
-expect level1 64
+expect level1 83
 expect pan1 60
 expect trans1 -9
 expect cap1 4
 expect preset1 0
 expect eng1 0
-expect p0 52
+expect p5 65
 expect mute1 1
 expect octave 1
 expect page 0
@@ -217,10 +241,11 @@ expect playing 1
 tap PLAY
 wait 50
 turn K3 -1
-# the sequencer view: the white keys are the steps; a tap toggles a step; hold one and play a note to set it
+# the sequencer: SEQ opens the notes first; the white keys are the steps. A tap selects a step, or puts a note in an empty one;
+# hold one and play a note to set it
 tap SEQ
 wait 30
-expect page 7
+expect page 8
 expect pat 0
 expect notes0 6
 key 0 down 90
@@ -246,6 +271,37 @@ key 2 up
 wait 30
 expect held -1
 expect notes0 7
+turn K1 2
+wait 30
+expect stepnote 73
+# a tap on a step that has a note selects it and keeps the note; a second tap clears it
+key 6 down 90
+wait 30
+key 6 up
+wait 30
+expect cursor 3
+expect notes0 7
+key 6 down 90
+wait 30
+key 6 up
+wait 30
+expect notes0 6
+key 6 down 90
+wait 30
+key 6 up
+wait 30
+expect notes0 7
+# with REC armed the white keys play and record instead of choosing steps
+tap REC
+wait 30
+key 4 down 90
+wait 60
+expect held -1
+expect cursor 4
+key 4 up
+tap REC
+wait 30
+expect rec 0
 # a black key beside the steps still plays the channel
 wait 3000
 key 1 down 90
@@ -253,7 +309,10 @@ wait 60
 expect voices1 1
 key 1 up
 wait 30
-# the pattern, steps and page knobs; a new pattern: clear, or copy the one before
+# the pattern, steps and page knobs: SEQ again; a new pattern: clear, or copy the one before, each asked twice
+tap SEQ
+wait 30
+expect page 7
 turn K2 8
 wait 30
 expect plen 24
@@ -268,6 +327,12 @@ expect pat 1
 expect notes0 0
 turn K4 -1
 wait 30
+expect notes0 0
+turn K4 -1
+wait 30
+expect notes0 7
+turn K4 1
+wait 30
 expect notes0 7
 turn K4 1
 wait 30
@@ -275,12 +340,6 @@ expect notes0 0
 turn K1 -1
 wait 30
 expect pat 0
-tap SEQ
-wait 30
-expect page 8
-turn K1 2
-wait 30
-expect stepnote 73
 tap SEQ
 wait 30
 expect page 9
@@ -293,7 +352,7 @@ expect pat 1
 turn K3 -1
 tap SEQ
 wait 30
-expect page 7
+expect page 8
 # scale and chord pages
 tap SEL
 wait 30
@@ -329,23 +388,23 @@ expect page 10
 turn K1 1
 wait 30
 expect dirty 1
-expect slot 12
+expect slot 19
 turn K1 1
 wait 30
-expect slot 13
+expect slot 20
 expect dirty 0
 turn K1 30
 wait 30
-expect slot 27
+expect slot 34
 turn K1 -20
 wait 30
-expect slot 7
+expect slot 14
 turn K1 5
 wait 30
-expect slot 12
+expect slot 19
 turn K1 1
 wait 30
-expect slot 13
+expect slot 20
 expect notes0 0
 turn K2 4
 wait 30
@@ -356,7 +415,7 @@ expect bpm 94
 tap SAVE
 wait 30
 expect used 33
-expect slot 17
+expect slot 24
 expect dirty 0
 # effects: a page for each of drive, modulation, delay and reverb; the settings are kept per channel
 tap FX
@@ -393,3 +452,24 @@ expect fx12 2
 tap FX
 wait 30
 expect page 14
+# PRESET on the scene pages changes genre: the first scene of the one before; the player's own come last
+tap SAVE
+wait 30
+tap GLO
+wait 30
+expect page 10
+turn PRESET -1
+wait 30
+expect slot 16
+turn PRESET -1
+wait 30
+expect slot 13
+turn PRESET -1
+turn PRESET -1
+turn PRESET -1
+turn PRESET -1
+wait 30
+expect slot 0
+turn PRESET 1
+wait 30
+expect slot 4

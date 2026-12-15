@@ -13,7 +13,8 @@
 #include "scene.h"
 #include "seq.h"
 
-#define LC_NFACTORY 12
+#define LC_NFACTORY 19
+#define LC_NGENRE 6                  /* the factory scenes' kinds of music; the player's own are the one after */
 #define LC_NAME 12                   /* a scene's name, with its end */
 
 typedef struct {
@@ -35,6 +36,8 @@ typedef struct {
 void lc_scene_blank(lc_scene_data *d);                  /* the four starting instruments, every pattern empty */
 int lc_factory_load(int n, lc_scene_data *d);           /* a factory scene: 0 on success */
 const char *lc_factory_name(int n);                    /* its name, without building it */
+int lc_factory_genre(int n);                            /* its kind of music, 0 .. LC_NGENRE - 1 (the factory scenes are grouped by it) */
+const char *lc_genre_name(int g);                       /* a genre's name; USER past the last */
 int lc_scene_valid(const lc_scene_data *d);             /* every field in its range */
 
 void lc_scene_apply(lc_scene *sc, const lc_scene_data *d);   /* the channels' patches, effects, levels and tempo into a scene */

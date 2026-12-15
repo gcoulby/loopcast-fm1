@@ -9,11 +9,12 @@ typedef struct {
 typedef struct {
     uint8_t preset, chord, level, pan;
     uint8_t fx[FX_NP];
+    uint8_t nov, ov[6][2];               /* parameters of the preset the scene sets for itself: index, value */
 } fchan;
 
 typedef struct {
     const char *name;
-    uint8_t bpm, bars, scale, root;
+    uint8_t genre, bpm, bars, scale, root;
     fchan ch[LC_CHANNELS];
     const fnote *notes;
     uint32_t nnotes;
@@ -104,6 +105,12 @@ int lc_factory_load(int n, lc_scene_data *d)
         q->pan = f->ch[c].pan;
         for (k = 0; k < FX_NP; k++)
             q->fx[k] = f->ch[c].fx[k];
+        for (k = 0; k < f->ch[c].nov; k++) {
+            const int id = f->ch[c].ov[k][0];
+            const param_def *pd = param_def_of(q->eng, id);
+            if (pd && f->ch[c].ov[k][1] <= pd->max)
+                q->p[id] = f->ch[c].ov[k][1];
+        }
         d->song.trk[c].chord = f->ch[c].chord;
     }
     for (i = 0; i < f->nnotes; i++) {
@@ -152,6 +159,16 @@ void lc_scene_apply(lc_scene *sc, const lc_scene_data *d)
             lc_fx_set(sc, c, i, k->fx[i]);
     }
     sc->step_samples = 661500 / (int32_t)d->song.bpm;
+}
+
+int lc_factory_genre(int n)
+{
+    return n >= 0 && n < LC_NFACTORY ? FSCENES[n].genre : LC_NGENRE;
+}
+
+const char *lc_genre_name(int g)
+{
+    return g >= 0 && g < LC_NGENRE ? GENRE_NAME[g] : "USER";
 }
 
 const char *lc_factory_name(int n)
