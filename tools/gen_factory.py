@@ -270,12 +270,12 @@ scene("AMBIENT", "GLASS GARDEN", 70, 2, "PENT MAJ", "C", [
     ch("FM PAD", "TRIAD", 58, 50, fx(mod=PH, mrate=10, mdepth=45, mmix=40, rmix=40, rsize=80, rtype=SPACE), chords(["C3", "A2", "G2", "E3"], 8, 30, 66), ov={"CUT": 45}),
     ch("DEEP SUB", "OFF", 62, 50, fx(tone=55), toks("C2@0/30 A1@8/30 G1@16/30 E2@24/30", 85))], trim=95)
 scene("AMBIENT", "SLOW BLOOM", 64, 2, "MAJOR", "F", [
-    ch("STRINGS", "7TH", 52, 36, fx(tone=70, mod=CH, mrate=12, mdepth=55, mmix=50, rmix=40, rsize=80, rtype=SPACE),
+    ch("STRINGS", "TRIAD", 52, 36, fx(tone=70, mod=CH, mrate=12, mdepth=55, mmix=50, rmix=40, rsize=80, rtype=SPACE),
        chords(["F3", "D3", "A#2", "C3"], 8, 30, 68), ov={"CUT": 42}),
-    ch("SOFT BRASS", "TRIAD", 44, 64, fx(tone=65, mod=CH, mrate=10, mdepth=45, mmix=40, rmix=40, rsize=75, rtype=SPACE),
+    ch("DEEP SUB", "OFF", 60, 50, fx(tone=55), toks("F1@0/30 D2@8/30 A#1@16/30 C2@24/30", 80)),
+    ch("PAD", "TRIAD", 44, 64, fx(tone=65, rmix=36, rsize=75, rtype=HALL),
        chords(["A3", "F3", "D3", "G3"], 8, 22, 62), ov={"CUT": 38}),
-    ch("PAD", "OFF", 46, 50, fx(mod=PH, mrate=8, mdepth=50, mmix=40, rmix=45, rsize=85, rtype=SPACE), toks("C5@0/28 A4@8/28 F4@16/28 G4@24/28", 60), ov={"CUT": 40}),
-    ch("DEEP SUB", "OFF", 60, 50, fx(tone=55), toks("F1@0/30 D2@8/30 A#1@16/30 C2@24/30", 80))], trim=82)
+    ch("PAD", "OFF", 46, 50, fx(rmix=40, rsize=80, rtype=HALL), toks("C5@0/28 A4@8/28 F4@16/28 G4@24/28", 60), ov={"CUT": 40})], trim=82)
 scene("AMBIENT", "DEEP SPACE", 60, 2, "MINOR", "C#", [
     ch("FM PAD", "SUS", 56, 40, fx(mod=PH, mrate=8, mdepth=50, mmix=45, rmix=55, rsize=90, rdamp=60, rtype=SPACE),
        chords(["C#3", "A2", "E3", "B2"], 8, 30, 66), ov={"CUT": 42}),
