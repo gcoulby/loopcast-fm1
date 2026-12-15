@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "scene.h"
+#include "seq.h"
 
 #define BLOCK LC_BLOCK
 
@@ -439,6 +440,226 @@ static void test_extremes(void)
     check(!loud, "and stays bounded");
 }
 
+/* plays a song from the top the way the app does: the audio in pieces that end where the sequencer's next event is */
+static void play_song(seq_t *q, lc_scene *sc, const int8_t *trans, uint32_t total, run_t *out)
+{
+    static float l[BLOCK], r[BLOCK];
+    uint32_t done = 0, k;
+    out->hash = 0x811c9dc5u;
+    out->peak = 0.0f;
+    out->bad = 0;
+    seq_start(q, sc, trans);
+    while (done < total) {
+        uint32_t chunk = seq_until(q);
+        chunk = chunk > total - done ? total - done : chunk;
+        chunk = chunk > BLOCK ? BLOCK : chunk;
+        for (k = 0; k < chunk; k++)
+            l[k] = r[k] = 0.0f;
+        lc_core_render(sc, 0, l, r, chunk);
+        lc_core_render(sc, 1, l, r, chunk);
+        out->bad |= !all_finite(l, chunk) || !all_finite(r, chunk);
+        for (k = 0; k < chunk; k++)
+            if (fabsf(l[k]) > out->peak)
+                out->peak = fabsf(l[k]);
+        out->hash = hash_floats(out->hash, l, chunk) * 31u ^ hash_floats(0x811c9dc5u, r, chunk);
+        seq_advance(q, sc, trans, chunk);
+        done += chunk;
+    }
+}
+
+static void test_seq(void)
+{
+    static seq_t q, q2;
+    static lc_scene sc, sc2;
+    static run_t r1, r2;
+    static const int8_t trans[LC_CHANNELS] = {0, -12, 0, 0};
+    int notes[4], n, i, c;
+    printf("sequencer\n");
+    check(seq_quantize(60, SC_MINOR, 0) == 60 && seq_quantize(61, SC_MINOR, 0) == 60 && seq_quantize(64, SC_MINOR, 0) == 63,
+          "the scale lock pulls a note to the nearest in key, the lower on a tie");
+    check(seq_quantize(61, SC_OFF, 0) == 61 && seq_quantize(66, SC_MAJOR, 7) == 66, "scale off leaves notes alone; a root moves the scale");
+    n = seq_chord(notes, 60, CH_TRIAD, SC_MINOR, 0);
+    check(n == 3 && notes[0] == 60 && notes[1] == 63 && notes[2] == 67, "a triad in C minor is C, E flat, G");
+    n = seq_chord(notes, 60, CH_TRIAD, SC_OFF, 0);
+    check(n == 3 && notes[1] == 64 && notes[2] == 67, "a triad with the scale off is major");
+    n = seq_chord(notes, 60, CH_7TH, SC_MAJOR, 0);
+    check(n == 4 && notes[3] == 71, "a seventh in C major tops out on B");
+    seq_init(&q);
+    scene_setup(&sc);
+    seq_start(&q, &sc, trans);
+    check(lc_voices(&sc, 0) == 3 && lc_voices(&sc, 1) == 1 && lc_voices(&sc, 2) == 1, "the first step fires at once: a pad chord, a bass note, an arpeggio note");
+    check(lc_voices(&sc, 3) == 0, "a channel with a rest on that step is silent");
+    {   /* the loop is the same length every pass, to the sample, at a tempo that does not divide evenly */
+        uint32_t t = 0, mark[4] = {0, 0, 0, 0}, prev;
+        q.song.bpm = 83;
+        seq_start(&q, &sc, trans);
+        prev = q.pass;
+        while (q.pass < 3) {
+            uint32_t u = seq_until(&q);
+            t += u;
+            seq_advance(&q, &sc, trans, u);
+            if (q.pass != prev) {
+                mark[q.pass] = t;
+                prev = q.pass;
+            }
+        }
+        printf("  loop at 83 bpm: %u, %u, %u samples\n", mark[1], mark[2] - mark[1], mark[3] - mark[2]);
+        check(mark[1] == mark[2] - mark[1] && mark[1] == mark[3] - mark[2] && (mark[1] == 127518u || mark[1] == 127519u),
+              "the loop is the same number of samples every pass, the tempo's own length to within a sample");
+    }
+    seq_init(&q);                                  /* a lock holds for its step only */
+    scene_setup(&sc);
+    seq_write(&q, 1, 0, 48, 100, 4);
+    q.song.trk[1].pat[0].s[0].lock_id = P_CUTOFF;
+    q.song.trk[1].pat[0].s[0].lock_val = 77;
+    seq_start(&q, &sc, trans);
+    check(sc.ch[1].lock_id == P_CUTOFF && sc.ch[1].lock_val == 77, "a step's parameter lock is set while it plays");
+    for (i = 0; i < 4 && sc.ch[1].lock_id < LC_NP; i++)
+        seq_advance(&q, &sc, trans, seq_until(&q));
+    check(sc.ch[1].lock_id >= LC_NP, "and cleared on the next step");
+    seq_init(&q);                                  /* the gate: a note ends when its length is up */
+    scene_setup(&sc);
+    for (c = 0; c < LC_CHANNELS; c++)
+        for (i = 0; i < 16; i++)
+            seq_write(&q, c, i, 0, 100, 4);
+    seq_write(&q, 0, 0, 60, 100, 2);               /* two quarters of a step: half a step */
+    q.song.trk[0].chord = 0;
+    seq_start(&q, &sc, trans);
+    check(q.nheld[0] == 1 && q.to_off[0] == q.step_len / 2, "a gate of 2 quarters of a step ends half a step in");
+    seq_advance(&q, &sc, trans, seq_until(&q));
+    check(q.nheld[0] == 0, "and the note is released then");
+    seq_init(&q);                                  /* recording picks the nearest step */
+    seq_start(&q, &sc, trans);
+    seq_advance(&q, &sc, trans, (uint32_t)q.step_len - 10u);     /* just before step 1 */
+    check(seq_nearest_step(&q, 0) == 1, "a note played just before a step belongs to that step");
+    {   /* the default song renders the same twice, audibly, bounded; and a stem is the channel's part of the mix */
+        seq_init(&q);
+        scene_setup(&sc);
+        play_song(&q, &sc, trans, 2u * 126000u, &r1);
+        seq_init(&q2);
+        scene_setup(&sc2);
+        play_song(&q2, &sc2, trans, 2u * 126000u, &r2);
+        check(!r1.bad && r1.peak > 0.05f && r1.peak < 4.0f, "the default song sounds, finite and within bounds");
+        check(r1.hash == r2.hash, "the same song renders the same twice");
+        record("song_loops", r1.hash);
+    }
+    check(q.pass >= 1, "the song has looped");
+}
+
+static float rms_of(const float *x, int n)
+{
+    float a = 0.0f;
+    int i;
+    for (i = 0; i < n; i++)
+        a += x[i] * x[i];
+    return sqrtf(a / (float)n);
+}
+
+static void test_fx(void)
+{
+    static lc_fx fx;
+    static float in[BLOCK], l[BLOCK], r[BLOCK], tail[44100 * 2], tail_r[44100 * 2];
+    uint8_t p[FX_NP];
+    int i, b, echo1 = -1, echo2 = -1;
+    float e1 = 0.0f, e2 = 0.0f, early = 0.0f;
+    fx_clear(&fx);
+    fx_defaults(p);
+    for (i = 0; i < (int)BLOCK; i++)
+        in[i] = 0.5f * sinf((float)i * 0.2f);
+    fx_process(&fx, p, 7875, in, l, r, BLOCK);          /* the defaults pass the sound through untouched */
+    for (i = 0; i < (int)BLOCK; i++)
+        if (l[i] != in[i] || r[i] != in[i])
+            break;
+    check(i == (int)BLOCK, "fx: the defaults are a bypass");
+    fx_clear(&fx);                                       /* the delay: an impulse, its echoes at the note value */
+    p[FX_DMIX] = 100;
+    p[FX_DFB] = 50;
+    p[FX_DTIME] = 0;
+    for (b = 0; b < 140; b++) {
+        for (i = 0; i < (int)BLOCK; i++)
+            in[i] = b == 0 && i == 0 ? 1.0f : 0.0f;
+        fx_process(&fx, p, 7875, in, l, r, BLOCK);
+        for (i = 0; i < (int)BLOCK; i++) {
+            int at = b * (int)BLOCK + i;
+            if (at > 0 && at < 7875 - 2 && fabsf(l[i]) > 1e-3f)
+                early = fabsf(l[i]);
+            if (at == 7875)
+                e1 = l[i], echo1 = at;
+            if (at == 2 * 7875)
+                e2 = l[i], echo2 = at;
+        }
+    }
+    check(early == 0.0f && echo1 == 7875 && echo2 == 15750, "fx: the delay is silent until its time");
+    check(fabsf(e1 - 1.0f) < 2e-3f && fabsf(e2 - 0.425f) < 2e-3f, "fx: the echoes follow the feedback");
+    check(fabsf(rms_of(l, BLOCK)) < 1e-3f, "fx: the echoes die away");
+    p[FX_DMIX] = 0;                                      /* switched off, the line is empty */
+    for (i = 0; i < (int)BLOCK; i++)
+        in[i] = 0.0f;
+    fx_process(&fx, p, 7875, in, l, r, BLOCK);
+    check(rms_of(l, BLOCK) == 0.0f, "fx: a delay switched off leaves nothing behind");
+    fx_clear(&fx);                                       /* the reverb: a burst, then a tail that decays */
+    p[FX_RMIX] = 50;
+    p[FX_RSIZE] = 80;
+    for (b = 0; b < 2 * 44100 / (int)BLOCK; b++) {
+        for (i = 0; i < (int)BLOCK; i++)
+            in[i] = b < 4 ? 0.4f * sinf((float)(b * (int)BLOCK + i) * 0.3f) : 0.0f;
+        fx_process(&fx, p, 7875, in, l, r, BLOCK);
+        for (i = 0; i < (int)BLOCK; i++) {
+            tail[b * (int)BLOCK + i] = l[i];
+            tail_r[b * (int)BLOCK + i] = r[i];
+        }
+    }
+    check(all_finite(tail, 44100 * 2) && all_finite(tail_r, 44100 * 2), "fx: the reverb stays finite");
+    check(rms_of(tail + 22050, 4096) > 1e-3f, "fx: the reverb tail rings on after the input stops");
+    check(rms_of(tail + 22050, 4096) > rms_of(tail + 80000, 4096), "fx: the tail decays");
+    check(rms_of(tail, 8192) < 0.5f, "fx: the reverb is not louder than the sound");
+    for (i = 8192; i < 20000; i++)
+        if (tail[i] != tail_r[i])
+            break;
+    check(i < 20000, "fx: the reverb is stereo");
+    p[FX_DRIVE] = 100;                                   /* drive: bounded, and quieter than raw gain */
+    p[FX_TONE] = 30;
+    p[FX_RMIX] = 0;
+    for (i = 0; i < (int)BLOCK; i++)
+        in[i] = 2.0f * sinf((float)i * 0.1f);
+    fx_process(&fx, p, 7875, in, l, r, BLOCK);
+    check(all_finite(l, BLOCK) && rms_of(l, BLOCK) < 1.0f && rms_of(l, BLOCK) > 0.01f, "fx: drive and tone are bounded");
+}
+
+static void test_fx_scene(void)
+{
+    static lc_scene sc;
+    static run_t a, b;
+    static const event one[] = {{0.0f, 0, 60, 0.8f}, {0.3f, 0, 60, 0.0f}};
+    uint32_t i;
+    int c;
+    float tail_dry, tail_wet;
+    scene_setup(&sc);
+    run(&sc, one, 2, 1.0f, &a);
+    tail_dry = rms_of(a.last, BLOCK);
+    scene_setup(&sc);
+    lc_fx_set(&sc, 0, FX_RMIX, 60);
+    lc_fx_set(&sc, 0, FX_RSIZE, 90);
+    lc_fx_set(&sc, 0, FX_DMIX, 40);
+    run(&sc, one, 2, 1.0f, &a);
+    tail_wet = rms_of(a.last, BLOCK);
+    check(!a.bad && tail_wet > tail_dry * 4.0f + 1e-4f, "fx scene: the tail carries on after the note ends");
+    scene_setup(&sc);                                    /* a stem with effects is the channel as it sounds in the mix */
+    for (c = 0; c < LC_CHANNELS; c++)
+        lc_fx_set(&sc, c, FX_RMIX, 30), lc_fx_set(&sc, c, FX_DMIX, 30);
+    for (c = 1; c < LC_CHANNELS; c++)
+        sc.ch[c].mute = 1;
+    run(&sc, band, (int)(sizeof band / sizeof band[0]), 1.0f, &a);
+    scene_setup(&sc);
+    for (c = 0; c < LC_CHANNELS; c++)
+        lc_fx_set(&sc, c, FX_RMIX, 30), lc_fx_set(&sc, c, FX_DMIX, 30);
+    lc_stem_set(&sc, 0);
+    run(&sc, band, (int)(sizeof band / sizeof band[0]), 1.0f, &b);
+    check(a.hash == b.hash, "fx scene: a stem with effects is bit-identical to the channel in the mix");
+    record("fx_scene", b.hash);
+    (void)i;
+}
+
 static void test_presets(void)
 {
     static lc_scene s;
@@ -516,6 +737,9 @@ int main(int argc, char **argv)
     test_engine();
     test_pool();
     test_scene();
+    test_seq();
+    test_fx();
+    test_fx_scene();
     test_presets();
     test_extremes();
     failures += compare_golden(golden, update);

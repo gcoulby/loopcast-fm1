@@ -9,6 +9,7 @@ void lc_init(lc_scene *s)
     int c, i, k;
     dsp_init();
     wt_build(&s->wt);
+    s->stem = -1;
     for (c = 0; c < LC_CHANNELS; c++) {
         lc_channel *ch = &s->ch[c];
         ch->engine = EN_SUB;
@@ -21,8 +22,13 @@ void lc_init(lc_scene *s)
         ch->pan = 0.5f;
         ch->mute = 0;
         ch->cap = LC_CAP_DEFAULT;
+        ch->lock_id = LC_NP;
+        ch->lock_val = 0;
         ch->peak = 0.0f;
+        fx_defaults(ch->fxp);
+        fx_clear(&s->fx[c]);
     }
+    s->step_samples = 7875;
     for (k = 0; k < 2; k++) {
         s->pool[k].clock = 0;
         for (i = 0; i < LC_POOL; i++)
@@ -50,6 +56,36 @@ void lc_param_set(lc_scene *s, int ch, int idx, int v)
         return;
     s->ch[ch].p[idx] = (uint8_t)(v < 0 ? 0 : v > d->max ? d->max : v);
     s->ch[ch].ver++;
+}
+
+void lc_lock_set(lc_scene *s, int ch, int id, int val)
+{
+    lc_channel *c = &s->ch[ch];
+    if (id < 0 || id >= LC_NP) {
+        if (c->lock_id >= LC_NP)
+            return;
+        c->lock_id = LC_NP;
+        c->ver++;
+        return;
+    }
+    if (c->lock_id == id && c->lock_val == val)
+        return;
+    c->lock_id = (uint8_t)id;
+    c->lock_val = (uint8_t)val;
+    c->ver++;
+}
+
+void lc_fx_set(lc_scene *s, int ch, int idx, int v)
+{
+    if (ch < 0 || ch >= LC_CHANNELS || idx < 0 || idx >= FX_NP)
+        return;
+    v = v < 0 ? 0 : v > FX_PARAMS[idx].max ? FX_PARAMS[idx].max : v;
+    s->ch[ch].fxp[idx] = (uint8_t)v;
+}
+
+void lc_stem_set(lc_scene *s, int ch)
+{
+    s->stem = (int8_t)(ch < 0 || ch >= LC_CHANNELS ? -1 : ch);
 }
 
 void lc_cap_set(lc_scene *s, int ch, int cap)
@@ -172,8 +208,13 @@ void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
     uint32_t k, at;
     int i;
     if (c->ver != c->comp_ver) {
+        uint8_t eff[LC_NP];
         c->comp_ver = c->ver;
-        vox_compile(&c->comp, c->engine, c->p, &s->wt);
+        for (i = 0; i < LC_NP; i++)
+            eff[i] = c->p[i];
+        if (c->lock_id < LC_NP)              /* a step's parameter lock stands in for the patch's value */
+            eff[c->lock_id] = c->lock_val;
+        vox_compile(&c->comp, c->engine, eff, &s->wt);
     }
     for (k = 0; k < n; k++)
         c->tl[k] = 0.0f;
@@ -187,12 +228,13 @@ void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
         }
     }
     c->peak = 0.0f;
-    if (c->mute)
+    if (c->mute || (s->stem >= 0 && s->stem != ch))
         return;
+    fx_process(&s->fx[ch], c->fxp, s->step_samples, c->tl, c->fl, c->fr, n);
     gl = c->level * (c->pan < 0.5f ? 1.0f : 2.0f * (1.0f - c->pan));
     gr = c->level * (c->pan > 0.5f ? 1.0f : 2.0f * c->pan);
     for (k = 0; k < n; k++) {
-        float a = c->tl[k] * gl, b = c->tl[k] * gr;
+        float a = c->fl[k] * gl, b = c->fr[k] * gr;
         l[k] += a;
         r[k] += b;
         a = a < 0.0f ? -a : a;

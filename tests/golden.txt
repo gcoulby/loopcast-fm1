@@ -2,6 +2,8 @@
 # GOLDEN_UPDATE=1 tests/run_tests.sh, after an intended change of the sound.
 scene_mix 247b8be9
 scene_stem 2d5dc9b6
+song_loops 53ef1406
+fx_scene 07cf23e1
 preset_PAD 3a6ba494
 preset_SUB_BASS 7beedd32
 preset_PLUCK 19291bb0

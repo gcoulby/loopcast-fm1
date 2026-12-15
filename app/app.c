@@ -1,18 +1,20 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Graham Coulby
  * Copyright (C) 2026 Charles Vestal (the template this began as) */
-/* LOOPCAST's app: four subtractive channels (core/scene.h), two rendered on each core, the keys playing the selected
- * channel, and a load meter per core. SELECT picks the channel, PRESET its patch, and the page buttons open pages of
- * four knobs (HOME: the channel; EDIT: oscillators, tone, filter; ENV: amplitude, filter; LFO). Part of the unity
- * build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in scope. */
+/* LOOPCAST's app: four channels (core/scene.h), each with one of five engines, two rendered on each core, a
+ * sequencer that loops the scene (core/seq.h), the keys playing the selected channel, and a load meter per core.
+ * SELECT picks the channel, PRESET its patch, ALGORITHM its engine, and the page buttons open pages of four knobs.
+ * PLAY starts the loop, REC records into it. Part of the unity build (device/unity.c, host/plat_host.c), after the
+ * platform: gfx.c and announce.c are in scope. */
 #include "fastmath.h"
 #include "scene.h"
+#include "seq.h"
 
-#define SET_MAGIC 0x4C435032u            /* "LCP2": the settings record; another magic loads defaults */
+#define SET_MAGIC 0x4C435034u            /* "LCP4": the settings record; another magic loads defaults */
 typedef struct {
     uint32_t magic;
     int8_t octave;                       /* -2 .. +2 */
-    uint8_t ble_off;                     /* Bluetooth switched off (REC held); 0, the default: on */
+    uint8_t ble_off;                     /* Bluetooth switched off (GLO); 0, the default: on */
     uint8_t sel;                         /* the selected channel, 0 .. 3 */
     uint8_t rsv;
     uint8_t level[LC_CHANNELS];          /* 0 .. 100 */
@@ -23,6 +25,10 @@ typedef struct {
     uint8_t preset[LC_CHANNELS];         /* the preset last loaded into the channel */
     uint8_t eng[LC_CHANNELS];            /* each channel's engine */
     uint8_t p[LC_CHANNELS][LC_NP];       /* each channel's patch */
+    uint8_t fx[LC_CHANNELS][FX_NP];      /* each channel's effects */
+    uint8_t print;                       /* 0 off, 1 the mix, 2 .. 5 a stem: the channel's output only */
+    uint8_t rsv2[3];
+    seq_song song;                       /* the patterns, tempo, loop and scale */
 } settings_t;
 static settings_t set;
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
@@ -36,12 +42,16 @@ static const uint16_t CH_COL[LC_CHANNELS] = {RGB(255, 168, 128), RGB(128, 204, 2
 
 /* ------------------------------------------------------------------ audio --- */
 static PLAT_POOL lc_scene scene;         /* the big buffers live in the pool, which is not cleared at boot */
+static seq_t seq;
+static int8_t trans_now[LC_CHANNELS];    /* each channel's transpose, for the sequencer */
+static volatile uint8_t print_now;       /* the print mode (0 off), for the render */
+static volatile uint8_t req;             /* the main loop's request of the transport: 1 start, 2 stop */
 static float mix_l[2][LC_BLOCK], mix_r[2][LC_BLOCK];     /* each core's sum of its channels */
 static float gain_now;                   /* glides to MASTER: no step at a block's edge */
 static int two_cores;                    /* the second core runs */
 
 /* notes from the main loop to the render: one writer, one reader (the render drains them at a block's start) */
-#define EVQ 32u
+#define EVQ 64u
 static volatile uint32_t evq[EVQ], evq_head, evq_tail;
 static void ev_push(int ch, int note, uint32_t vel)        /* vel 0: note off */
 {
@@ -100,19 +110,20 @@ static void core1_job(uint32_t n)        /* runs on the second core, or on the f
 {
     uint32_t t0 = plat_ticks24();
     lc_core_render(&scene, 1, mix_l[1], mix_r[1], n);
-    job_ticks = plat_ticks24() - t0;
+    job_ticks += plat_ticks24() - t0;
 }
 
-static void render_chunk(int32_t *lr, uint32_t n, float gain)
+/* n frames: each core's channels, summed and soft-clipped; hold silences the output (a print's pre-roll pass) */
+static void render_chunk(int32_t *lr, uint32_t n, float gain, int hold, uint32_t *t_c0)
 {
-    uint32_t i, t0, t1, tc0, budget = n * (uint32_t)(PLAT_TICKS_PER_US * 1000000u / 44100u);
+    uint32_t i, t0;
     int on2;
     for (i = 0; i < n; i++)
         mix_l[0][i] = mix_r[0][i] = mix_l[1][i] = mix_r[1][i] = 0.0f;
     t0 = plat_ticks24();
     on2 = two_cores && plat_cpu2_run(core1_job, n);
     lc_core_render(&scene, 0, mix_l[0], mix_r[0], n);
-    tc0 = plat_ticks24() - t0;
+    *t_c0 += plat_ticks24() - t0;
     if (!on2 || plat_cpu2_wait() != 0)
         core1_job(n);                    /* it did not take the job, or dropped it: the first core does it */
     else
@@ -124,33 +135,44 @@ static void render_chunk(int32_t *lr, uint32_t n, float gain)
         r = fm_clampf(r, -1.0f, 1.0f);
         l = l * (1.5f - 0.5f * l * l);   /* a soft clip: full scale is reached with no slope */
         r = r * (1.5f - 0.5f * r * r);
-        lr[2 * i] = (int32_t)(l * gain_now);
-        lr[2 * i + 1] = (int32_t)(r * gain_now);
+        lr[2 * i] = hold ? 0 : (int32_t)(l * gain_now);
+        lr[2 * i + 1] = hold ? 0 : (int32_t)(r * gain_now);
     }
-    t1 = plat_ticks24() - t0;
-    load_add(&load_total, t1, budget);
-    load_add(&load_c0, tc0, budget);
-    load_add(&load_c1, job_ticks, budget);
 }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     float gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
-    uint32_t done = 0;
+    uint32_t done = 0, t_start = plat_ticks24(), t_c0 = 0, budget = n * (uint32_t)(PLAT_TICKS_PER_US * 1000000u / 44100u);
     while (evq_tail != evq_head) {
         ev_play(evq[evq_tail % EVQ]);
         evq_tail++;
     }
     midi_in();
-    while (done < n) {
-        uint32_t c = n - done < LC_BLOCK ? n - done : LC_BLOCK;
-        render_chunk(lr + 2u * done, c, gain);
+    if (req) {
+        if (req == 1)
+            seq_start(&seq, &scene, trans_now);
+        else
+            seq_stop(&seq, &scene);
+        req = 0;
+    }
+    job_ticks = 0;
+    while (done < n) {                   /* the audio in pieces that end where the sequencer's next event falls */
+        uint32_t c = seq_until(&seq);
+        c = c > n - done ? n - done : c;
+        c = c > LC_BLOCK ? LC_BLOCK : c;
+        render_chunk(lr + 2u * done, c, gain, seq.playing && print_now && seq.pass == 0, &t_c0);
+        seq_advance(&seq, &scene, trans_now, c);
         done += c;
     }
+    load_add(&load_total, plat_ticks24() - t_start, budget);
+    load_add(&load_c0, t_c0, budget);
+    load_add(&load_c1, job_ticks, budget);
 }
 
 void app_panic(void)
 {
+    seq.playing = 0;
     lc_all_off(&scene);
     gain_now = 0.0f;
 }
@@ -165,6 +187,10 @@ static void settings_defaults(void)
     set.octave = 0;
     set.ble_off = 0;
     set.sel = 0;
+    set.print = 0;
+    for (c = 0; c < LC_CHANNELS; c++)
+        fx_defaults(set.fx[c]);
+    seq_song_default(&set.song);
     for (c = 0; c < LC_CHANNELS; c++) {
         set.level[c] = 80;
         set.pan[c] = 50;
@@ -178,10 +204,41 @@ static void settings_defaults(void)
     }
 }
 
+static int song_valid(const seq_song *g)
+{
+    int c, p, i;
+    if (g->bpm < 60 || g->bpm > 200 || (g->bars != 1 && g->bars != 2 && g->bars != 4) || g->scale >= SC_N || g->root > 11)
+        return 0;
+    for (c = 0; c < LC_CHANNELS; c++) {
+        if (g->trk[c].cur >= SEQ_PATS || g->trk[c].chord >= CH_N)
+            return 0;
+        for (p = 0; p < SEQ_PATS; p++) {
+            const seq_pat *pt = &g->trk[c].pat[p];
+            if (pt->length < 1 || pt->length > SEQ_STEPS)
+                return 0;
+            for (i = 0; i < SEQ_STEPS; i++)
+                if (pt->s[i].note > 127 || pt->s[i].vel < 1 || pt->s[i].vel > 127 || pt->s[i].len < 1 || pt->s[i].len > 64 ||
+                    (pt->s[i].lock_id >= LC_NP && pt->s[i].lock_id != SEQ_NONE))
+                    return 0;
+        }
+    }
+    return 1;
+}
+
+static int fx_valid(void)
+{
+    int c, i;
+    for (c = 0; c < LC_CHANNELS; c++)
+        for (i = 0; i < FX_NP; i++)
+            if (set.fx[c][i] > FX_PARAMS[i].max)
+                return 0;
+    return 1;
+}
+
 static int settings_valid(void)
 {
     int c, i;
-    if (set.magic != SET_MAGIC || set.octave < -2 || set.octave > 2 || set.ble_off > 1u || set.sel >= LC_CHANNELS)
+    if (set.magic != SET_MAGIC || set.octave < -2 || set.octave > 2 || set.ble_off > 1u || set.sel >= LC_CHANNELS || set.print > 5u || !song_valid(&set.song) || !fx_valid())
         return 0;
     for (c = 0; c < LC_CHANNELS; c++)
         if (set.level[c] > 100u || set.pan[c] > 100u || set.mute[c] > 1u || set.trans[c] < -24 || set.trans[c] > 24 ||
@@ -198,10 +255,19 @@ static int settings_valid(void)
 
 static void channel_apply(int c)         /* the settings of one channel into the scene */
 {
+    int i;
     scene.ch[c].level = (float)set.level[c] * 0.01f;
     scene.ch[c].pan = (float)set.pan[c] * 0.01f;
     scene.ch[c].mute = set.mute[c];
     lc_cap_set(&scene, c, set.cap[c]);
+    trans_now[c] = set.trans[c];
+    for (i = 0; i < FX_NP; i++)
+        lc_fx_set(&scene, c, i, set.fx[c][i]);
+}
+
+static void tempo_apply(void)            /* a sixteenth note in samples, for the delays */
+{
+    scene.step_samples = 661500 / (int32_t)seq.song.bpm;
 }
 
 static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
@@ -214,12 +280,17 @@ static void settings_load(void)          /* the saved settings, or the defaults 
         lc_patch_set(&scene, c, set.eng[c], set.p[c]);
     }
     sel_now = set.sel;
+    seq.song = set.song;
+    tempo_apply();
+    print_now = set.print;
+    lc_stem_set(&scene, set.print >= 2 ? set.print - 2 : -1);
 }
 
 void app_init(void)
 {
     scene.wt.ready = 0;                  /* (the pool holds whatever was there) */
     lc_init(&scene);
+    seq_init(&seq);
     settings_load();
     two_cores = plat_cpu2_set(1) == 0;   /* else one core: the first does all the work */
 }
@@ -230,10 +301,12 @@ static struct {
     uint32_t msg_until;
     uint32_t keys, btn;                  /* held at the last input */
     uint8_t vel[NKEYS];                  /* each key's last velocity */
-    uint8_t key_ch[NKEYS];               /* the channel and note each held key started, so its release finds them */
-    uint8_t key_note[NKEYS];
-    uint8_t looking;                     /* Bluetooth MIDI devices: REC pressed, the scan's list up (lib/btdev) */
-    uint32_t rec_t;                      /* REC went down (0: not held, or its hold already acted) */
+    uint8_t key_ch[NKEYS];               /* the channel and notes each held key started, so its release finds them */
+    uint8_t key_n[NKEYS];                /* how many notes the key started (a chord), and which */
+    uint8_t key_notes[NKEYS][4];
+    uint8_t cursor;                      /* the step the sequencer pages edit */
+    uint8_t rec, play;                   /* REC armed; PLAY asked for */
+    uint8_t last_note;                   /* the note a rest becomes when the NOTE knob first turns */
     int32_t turns[NE];                   /* detents since boot, per encoder */
     uint32_t turned_at[NE];              /* when each was last turned: it shows lit for a moment */
     float meter[LC_CHANNELS];            /* each channel's level as shown: rises at once, falls away */
@@ -357,36 +430,13 @@ static void octave_step(int32_t d)
 
 int lc_ble_off(void) { return set.ble_off; }
 
-/* REC held a second: Bluetooth off or on (kept with the settings, so it stays so at the next power-on) */
-static void ble_toggle(void)
+/* Bluetooth off or on (kept with the settings, so it stays so at the next power-on) */
+static void ble_set(int off)
 {
-    set.ble_off = (uint8_t)!set.ble_off;
+    set.ble_off = (uint8_t)off;
     set_dirty = 1;
     plat_ble_enable(!set.ble_off);
     app_say("BLUETOOTH", set.ble_off ? "OFF" : "ON");
-}
-
-/* REC: a Bluetooth MIDI device (FM1B_BLE_CENTRAL, lib/btdev): look for devices, then connect to the one ALGORITHM
- * picks, then let it go */
-static void ble_device_say(void)
-{
-    char name[21];
-    if (btdev_found(btdev_pick(), name, 0))
-        app_say("DEVICE", name);
-    else
-        app_say("BLE", "SCANNING");
-}
-static void ble_device_button(void)
-{
-    int ev;
-    if (!btdev_busy() && !ui.looking) {
-        ui.looking = 1;
-        app_say("BLE", "SCANNING");
-        return;
-    }
-    ev = btdev_save();
-    ui.looking = 0;
-    app_say(ev == BTDEV_CONNECTING ? btdev_word(ev) : "BLE", ev == BTDEV_CONNECTING ? btdev_name() : btdev_word(ev));
 }
 
 static void select_channel(int c)
@@ -402,16 +452,17 @@ static void select_channel(int c)
 }
 
 /* the pages of four knobs: a page button opens them, pressing it again steps through its pages */
-enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_ENG0, NPG = PG_ENG0 + 5 };
+enum { PG_HOME, PG_FILTER, PG_FILT2, PG_AENV, PG_FENV, PG_LFO, PG_SEQ1, PG_SEQ2, PG_GLO, PG_SCALE, PG_CHORD, PG_FX1, PG_FX2, PG_ENG0,
+       NPG = PG_ENG0 + 5 };
 #define NOP 255u
-static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO",
+static const char *const PAGE_NAME[NPG] = {"HOME", "FILTER", "KEY", "AMP ENV", "FLT ENV", "LFO", "STEP", "PATTERN", "SCENE", "SCALE", "CHORD", "EFFECTS", "EFFECTS 2",
                                            "OSC", "OSC 2", "OSC 3", "OSC 4", "OSC 5"};
 static int page_id(int page, int k)      /* the parameter on a page's knob, or NOP */
 {
     static const uint8_t F[5][4] = {{0, 0, 0, 0}, {P_CUTOFF, P_RESO, P_FENV, P_FTYPE}, {P_KEYTRK, NOP, NOP, NOP},
                                     {P_AA, P_AD, P_AS, P_AR}, {P_FA, P_FD, P_FS, P_FR}};
     int n;
-    if (page == PG_HOME)
+    if (page == PG_HOME || (page >= PG_SEQ1 && page < PG_ENG0))
         return NOP;
     if (page == PG_LFO) {
         static const uint8_t L[4] = {P_LRATE, P_LDEPTH, P_LSHAPE, P_LDEST};
@@ -419,6 +470,8 @@ static int page_id(int page, int k)      /* the parameter on a page's knob, or N
     }
     if (page < PG_LFO)
         return F[page][k];
+    if (page < PG_ENG0)
+        return NOP;
     n = (page - PG_ENG0) * 4 + k;
     return n < ENGINES[set.eng[set.sel]].nparam ? P_E0 + n : (int)NOP;
 }
@@ -450,10 +503,260 @@ static void param_step(int c, int id, int32_t e)
     app_say(d->name, t);
 }
 
+static const char *const PRINT_NAME[6] = {"OFF", "MIX", "STEM 1", "STEM 2", "STEM 3", "STEM 4"};
+static const char *const BARS_NAME[3] = {"1 BAR", "2 BARS", "4 BARS"};
+static const char *const ROOT_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+
+static seq_pat *cur_pat(int c) { return &seq.song.trk[c].pat[seq.song.trk[c].cur]; }
+static seq_step *cur_step(int c) { return &cur_pat(c)->s[ui.cursor]; }
+
+static void note_text(int n, char *t)    /* a note's name and octave, or a dash for a rest */
+{
+    static const char *const N[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    char o[6];
+    t[0] = 0;
+    if (!n) {
+        text_cat(t, "--");
+        return;
+    }
+    text_cat(t, N[n % 12]);
+    int_text(n / 12 - 1, o);
+    text_cat(t, o);
+}
+
+static void lock_text(const seq_step *st, int which, char *t)    /* a step's lock: the parameter, or its value */
+{
+    t[0] = 0;
+    if (st->lock_id == SEQ_NONE)
+        text_cat(t, which ? "-" : "OFF");
+    else if (which)
+        int_text(st->lock_val, t);
+    else
+        text_cat(t, param_def_of(set.eng[set.sel], st->lock_id)->name);
+}
+
+static int lock_next(int c, int id, int d)   /* the next parameter a lock may hold on this channel's engine; SEQ_NONE at both ends */
+{
+    int n = ENGINES[set.eng[c]].nparam, i = id == SEQ_NONE ? -1 : id < P_E0 ? id : id - P_E0 + LC_NCOMMON;
+    i += d;
+    if (i < 0 || i >= LC_NCOMMON + n)
+        return SEQ_NONE;
+    return i < LC_NCOMMON ? i : P_E0 + i - LC_NCOMMON;
+}
+
+static void seq_knob(int k, int32_t e)   /* the pages of the sequencer, the scene, the scale and the chords */
+{
+    int c = set.sel;
+    seq_pat *pt = cur_pat(c);
+    seq_step *st;
+    char t[16];
+    if (ui.cursor >= pt->length)
+        ui.cursor = (uint8_t)(pt->length - 1);
+    st = cur_step(c);
+    if (ui.page == PG_FX1 || ui.page == PG_FX2) {
+        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
+        const fx_def *d = &FX_PARAMS[id];
+        int32_t v = clamp((int32_t)set.fx[c][id] + (d->max > 10 ? 2 : 1) * e, 0, d->max);
+        if (v == set.fx[c][id])
+            return;
+        set.fx[c][id] = (uint8_t)v;
+        lc_fx_set(&scene, c, id, (int)v);
+        if (d->labels)
+            app_say(d->name, d->labels[v]);
+        else {
+            int_text(v, t);
+            app_say(d->name, t);
+        }
+        set_dirty = 1;
+        return;
+    }
+    if (ui.page == PG_SEQ1) {
+        if (k == 0) {
+            ui.cursor = (uint8_t)clamp((int32_t)ui.cursor + e, 0, pt->length - 1);
+            int_text(ui.cursor + 1, t);
+            app_say("STEP", t);
+            return;
+        }
+        if (k == 1) {
+            int n = st->note;
+            if (!n && e > 0)
+                n = ui.last_note;
+            else
+                n += (int)e;
+            n = (int)clamp(n, 0, 127);
+            st->note = (uint8_t)n;
+            if (n)
+                ui.last_note = (uint8_t)n;
+            note_text(n, t);
+            app_say("NOTE", t);
+        } else if (k == 2) {
+            st->vel = (uint8_t)clamp((int32_t)st->vel + 4 * e, 1, 127);
+            int_text(st->vel, t);
+            app_say("VELOCITY", t);
+        } else {
+            st->len = (uint8_t)clamp((int32_t)st->len + e, 1, 64);
+            int_text(st->len, t);
+            app_say("GATE", t);
+        }
+    } else if (ui.page == PG_SEQ2) {
+        if (k == 0) {
+            int id = lock_next(c, st->lock_id, e < 0 ? -1 : 1);
+            if (st->lock_id == SEQ_NONE && e < 0)
+                id = SEQ_NONE;
+            st->lock_id = (uint8_t)id;
+            if (id != SEQ_NONE)
+                st->lock_val = set.p[c][id];
+            lock_text(st, 0, t);
+            app_say("LOCK", t);
+        } else if (k == 1) {
+            if (st->lock_id != SEQ_NONE) {
+                st->lock_val = (uint8_t)clamp((int32_t)st->lock_val + e, 0, param_def_of(set.eng[c], st->lock_id)->max);
+                int_text(st->lock_val, t);
+                app_say("LOCKED", t);
+            }
+        } else if (k == 2) {
+            seq.song.trk[c].cur = (uint8_t)clamp((int32_t)seq.song.trk[c].cur + e, 0, SEQ_PATS - 1);
+            t[0] = (char)('A' + seq.song.trk[c].cur);
+            t[1] = 0;
+            app_say("PATTERN", t);
+        } else {
+            pt->length = (uint8_t)clamp((int32_t)pt->length + e, 1, SEQ_STEPS);
+            int_text(pt->length, t);
+            app_say("STEPS", t);
+        }
+    } else if (ui.page == PG_GLO) {
+        if (k == 0) {
+            seq.song.bpm = (uint8_t)clamp((int32_t)seq.song.bpm + e, 60, 200);
+            tempo_apply();
+            int_text(seq.song.bpm, t);
+            app_say("TEMPO", t);
+        } else if (k == 1) {
+            int b = seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2;
+            b = (int)clamp(b + e, 0, 2);
+            seq.song.bars = (uint8_t)(1 << b);
+            app_say("LOOP", BARS_NAME[b]);
+        } else if (k == 2) {
+            set.print = (uint8_t)clamp((int32_t)set.print + e, 0, 5);
+            print_now = set.print;
+            lc_stem_set(&scene, set.print >= 2 ? set.print - 2 : -1);
+            app_say("PRINT", PRINT_NAME[set.print]);
+        } else {
+            ble_set((int)clamp((int32_t)set.ble_off - e, 0, 1));
+        }
+    } else if (ui.page == PG_SCALE) {
+        if (k == 0) {
+            seq.song.scale = (uint8_t)clamp((int32_t)seq.song.scale + e, 0, SC_N - 1);
+            app_say("SCALE", SEQ_SCALE_NAME[seq.song.scale]);
+        } else if (k == 1) {
+            seq.song.root = (uint8_t)clamp((int32_t)seq.song.root + e, 0, 11);
+            app_say("ROOT", ROOT_NAME[seq.song.root]);
+        }
+    } else if (ui.page == PG_CHORD) {
+        if (k == 0) {
+            seq.song.trk[c].chord = (uint8_t)clamp((int32_t)seq.song.trk[c].chord + e, 0, CH_N - 1);
+            app_say("CHORD", SEQ_CHORD_NAME[seq.song.trk[c].chord]);
+        }
+    }
+    set_dirty = 1;
+}
+
+static void seq_card(int k, char *label, char *value, int32_t *fill)   /* what a sequencer page shows on knob k */
+{
+    int c = set.sel;
+    const seq_pat *pt = cur_pat(c);
+    const seq_step *st = &pt->s[ui.cursor < pt->length ? ui.cursor : 0];
+    label[0] = value[0] = 0;
+    *fill = 0;
+    text_cat(label, "-");
+    if (ui.page == PG_FX1 || ui.page == PG_FX2) {
+        int id = (ui.page == PG_FX2 ? 4 : 0) + k;
+        const fx_def *d = &FX_PARAMS[id];
+        label[0] = 0;
+        text_cat(label, d->name);
+        if (d->labels)
+            text_cat(value, d->labels[set.fx[c][id]]);
+        else
+            int_text(set.fx[c][id], value);
+        *fill = set.fx[c][id] * 46 / d->max;
+    } else if (ui.page == PG_SEQ1) {
+        static const char *const L[4] = {"STEP", "NOTE", "VEL", "GATE"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            int_text(ui.cursor + 1, value);
+            *fill = ui.cursor * 46 / (pt->length > 1 ? pt->length - 1 : 1);
+        } else if (k == 1) {
+            note_text(st->note, value);
+            *fill = st->note * 46 / 127;
+        } else if (k == 2) {
+            int_text(st->vel, value);
+            *fill = st->vel * 46 / 127;
+        } else {
+            int_text(st->len, value);
+            *fill = st->len * 46 / 64;
+        }
+    } else if (ui.page == PG_SEQ2) {
+        static const char *const L[4] = {"LOCK", "LVAL", "PAT", "STEPS"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            lock_text(st, 0, value);
+        } else if (k == 1) {
+            lock_text(st, 1, value);
+            if (st->lock_id != SEQ_NONE)
+                *fill = st->lock_val * 46 / param_def_of(set.eng[c], st->lock_id)->max;
+        } else if (k == 2) {
+            value[0] = (char)('A' + seq.song.trk[c].cur);
+            value[1] = 0;
+            *fill = (seq.song.trk[c].cur + 1) * 46 / SEQ_PATS;
+        } else {
+            int_text(pt->length, value);
+            *fill = pt->length * 46 / SEQ_STEPS;
+        }
+    } else if (ui.page == PG_GLO) {
+        static const char *const L[4] = {"TEMPO", "LOOP", "PRINT", "BLE"};
+        label[0] = 0;
+        text_cat(label, L[k]);
+        if (k == 0) {
+            int_text(seq.song.bpm, value);
+            *fill = (seq.song.bpm - 60) * 46 / 140;
+        } else if (k == 1) {
+            text_cat(value, BARS_NAME[seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2]);
+        } else if (k == 2) {
+            text_cat(value, PRINT_NAME[set.print]);
+        } else {
+            text_cat(value, set.ble_off ? "OFF" : "ON");
+        }
+    } else if (ui.page == PG_SCALE) {
+        label[0] = 0;
+        if (k == 0) {
+            text_cat(label, "SCALE");
+            text_cat(value, SEQ_SCALE_NAME[seq.song.scale]);
+        } else if (k == 1) {
+            text_cat(label, "ROOT");
+            text_cat(value, ROOT_NAME[seq.song.root]);
+        } else {
+            text_cat(label, "-");
+        }
+    } else {
+        label[0] = 0;
+        if (k == 0) {
+            text_cat(label, "CHORD");
+            text_cat(value, SEQ_CHORD_NAME[seq.song.trk[c].chord]);
+        } else {
+            text_cat(label, "-");
+        }
+    }
+}
+
 static void knob(int k, int32_t e)       /* K1 .. K4 turned by e detents, on the selected channel */
 {
     int c = set.sel;
     char t[12];
+    if (ui.page >= PG_SEQ1 && ui.page < PG_ENG0) {
+        seq_knob(k, e);
+        return;
+    }
     if (ui.page != PG_HOME) {
         if (page_id(ui.page, k) != (int)NOP)
             param_step(c, page_id(ui.page, k), e);
@@ -538,6 +841,25 @@ static void engine_step(int32_t e)       /* ALGORITHM: the next engine, on its f
     app_say("ENGINE", ENGINES[g].name);
 }
 
+static void transport_toggle(void)
+{
+    if (seq.playing) {
+        req = 2;
+        ui.play = 0;
+        app_say("STOP", "");
+    } else {
+        req = 1;
+        ui.play = 1;
+        app_say("PLAY", set.print ? "PRE-ROLL" : "");
+    }
+}
+
+static void rec_toggle(void)
+{
+    ui.rec = (uint8_t)!ui.rec;
+    app_say("REC", ui.rec ? "ARMED" : "OFF");
+}
+
 static void mute_toggle(void)
 {
     int c = set.sel;
@@ -558,18 +880,38 @@ static void input(void)
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
         uint32_t bit = 1u << k, v;
         if ((keys & bit) && !(ui.keys & bit)) {
-            int c = set.sel;
-            int32_t note = clamp(53 + (int32_t)k + 12 * set.octave + set.trans[c], 0, 127);
+            int c = set.sel, n, i, out[4];
+            int32_t played = clamp(53 + (int32_t)k + 12 * set.octave, 0, 127);
             v = touch_vel(k);
             ui.vel[k] = (uint8_t)v;
             ui.key_ch[k] = (uint8_t)c;
-            ui.key_note[k] = (uint8_t)note;
-            ev_push(c, (int)note, v ? v : 1u);
-            plat_midi_send(0x09u | (0x90u | (uint32_t)c) << 8 | (uint32_t)note << 16 | v << 24, TO_USB | TO_BLE);
+            n = seq_expand(&seq, out, c, (int)clamp(played + set.trans[c], 0, 127));
+            ui.key_n[k] = (uint8_t)n;
+            for (i = 0; i < n; i++) {
+                ui.key_notes[k][i] = (uint8_t)out[i];
+                ev_push(c, out[i], v ? v : 1u);
+                plat_midi_send(0x09u | (0x90u | (uint32_t)c) << 8 | (uint32_t)out[i] << 16 | v << 24, TO_USB | TO_BLE);
+            }
+            if (ui.rec) {                        /* into the pattern: at the playhead, or at the cursor when stopped */
+                int vel = v ? (int)v : 100;
+                if (seq.playing) {
+                    seq_write(&seq, c, seq_nearest_step(&seq, c), (int)played, vel, 4);
+                } else {
+                    seq_write(&seq, c, ui.cursor, (int)played, vel, 4);
+                    ui.cursor = (uint8_t)((ui.cursor + 1) % cur_pat(c)->length);
+                }
+                ui.last_note = (uint8_t)played;
+                set_dirty = 1;
+                ui.redraw = 1;
+            }
         } else if (!(keys & bit) && (ui.keys & bit)) {
-            ev_push(ui.key_ch[k], ui.key_note[k], 0);
-            plat_midi_send(0x08u | (0x80u | (uint32_t)ui.key_ch[k]) << 8 | (uint32_t)ui.key_note[k] << 16,
-                           TO_USB | TO_BLE);
+            uint32_t i;
+            for (i = 0; i < ui.key_n[k]; i++) {
+                ev_push(ui.key_ch[k], ui.key_notes[k][i], 0);
+                plat_midi_send(0x08u | (0x80u | (uint32_t)ui.key_ch[k]) << 8 | (uint32_t)ui.key_notes[k][i] << 16,
+                               TO_USB | TO_BLE);
+            }
+            ui.key_n[k] = 0;
         }
     }
     for (k = 0; k < NB; k++) {               /* a button pressed: its name, and what it does here */
@@ -591,9 +933,22 @@ static void input(void)
             page_show(ui.page == PG_AENV ? PG_FENV : PG_AENV);
         else if (k == B_LFO)
             page_show(PG_LFO);
-        else if (k == B_REC && FM1B_BLE)
-            ui.rec_t = plat_ms();                /* a press: on release (a hold switches Bluetooth) */
+        else if (k == B_FX)
+            page_show(ui.page == PG_FX1 ? PG_FX2 : PG_FX1);
+        else if (k == B_SEQ)
+            page_show(ui.page == PG_SEQ1 ? PG_SEQ2 : PG_SEQ1);
+        else if (k == B_GLO)
+            page_show(PG_GLO);
+        else if (k == B_SEL)
+            page_show(PG_SCALE);
+        else if (k == B_ARP)
+            page_show(PG_CHORD);
+        else if (k == B_PLAY)
+            transport_toggle();
+        else if (k == B_REC)
+            rec_toggle();
         else if (k == B_SAVE) {
+            set.song = seq.song;
             if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
                 set_dirty = 0;
                 app_say("SAVED", "");
@@ -604,20 +959,6 @@ static void input(void)
             app_say("BUTTON", BTN_NAME[k]);
         }
     }
-    if (FM1B_BLE && ui.rec_t) {             /* REC: held a second, Bluetooth on / off; a press, a device */
-        if (btn >> B_REC & 1u) {
-            if (plat_ms() - ui.rec_t >= 1000u) {
-                ui.rec_t = 0;
-                ble_toggle();
-            }
-        } else {
-            ui.rec_t = 0;
-            if (FM1B_BLE_CENTRAL && !set.ble_off)
-                ble_device_button();
-            else
-                app_say("BUTTON", "REC");
-        }
-    }
     for (k = 0; k < NE; k++) {               /* an encoder turned */
         char t[12];
         if ((e = plat_enc((int)k)) == 0)
@@ -625,10 +966,7 @@ static void input(void)
         ui.turns[k] += e;
         ui.turned_at[k] = plat_ms();
         ui.redraw = 1;
-        if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
-            btdev_choose(btdev_pick() + e);
-            ble_device_say();
-        } else if (k == EN_SELECT) {
+        if (k == EN_SELECT) {
             select_channel((int)clamp((int32_t)set.sel + e, 0, LC_CHANNELS - 1));
         } else if (k >= EN_K1 && k <= EN_K4) {
             knob((int)(k - EN_K1), e);
@@ -646,7 +984,8 @@ static void input(void)
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);                            /* the unlit buttons glow, readable in the dark */
-    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u) | (set.mute[set.sel] ? 1u << B_HOME : 0u), keys);
+    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u) | (set.mute[set.sel] ? 1u << B_HOME : 0u) |
+                       (seq.playing ? 1u << B_PLAY : 0u) | (ui.rec ? 1u << B_REC : 0u), keys);
 }
 
 void app_input_only(void) { input(); }
@@ -776,10 +1115,30 @@ static void draw_cell(int c)
             }
             lpx(x, y, px);
         }
+    {                                        /* the step ring: a dot a step, lit where the pattern has a note */
+        const seq_pat *pt = &seq.song.trk[c].pat[seq.song.trk[c].cur];
+        int i, ph = -1;
+        if (seq.playing) {
+            int loop = (int)seq_loop_steps(&seq.song);
+            ph = seq.step % loop % pt->length;
+        }
+        for (i = 0; i < pt->length; i++) {
+            float an = -1.5707963f + 6.2831853f * (float)i / (float)pt->length;
+            int32_t rx = 20 + (int32_t)(16.5f * fm_cosf(an) + 16.5f) - 16, ry = 19 + (int32_t)(16.5f * fm_sinf(an) + 16.5f) - 16;
+            uint16_t dc = pt->s[i].note ? col : shade(PLINTH, 9);
+            if (i == ph)
+                dc = C_WHITE;
+            else if (sel && (ui.page == PG_SEQ1 || ui.page == PG_SEQ2) && i == ui.cursor)
+                dc = C_HI;
+            lpx(rx, ry, dc);
+        }
+    }
     {                                        /* the tonearm: parked when muted, lying on the record otherwise */
         float a = ui.arm[c];
-        tx = 51 - (int32_t)(20.0f * a + 0.5f);
-        ty = 24 - (int32_t)(9.0f * a + 0.5f);
+        float prog = seq.playing ? (float)seq.step / (float)seq_loop_steps(&seq.song) : 0.0f;
+        float lie_x = 35.0f - 9.0f * prog;   /* the tip travels from the rim towards the label as the loop plays */
+        tx = 51 + (int32_t)((lie_x - 51.0f) * a + (lie_x < 51.0f ? -0.5f : 0.5f));
+        ty = 24 - (int32_t)(10.0f * a + 0.5f);
         lline(50, 7, tx, ty, ARM);
         lpx(tx, ty, mute ? ARM_KNOB : col);
         lpx(49, 6, ARM_KNOB);
@@ -883,6 +1242,22 @@ static void draw(void)
                     t, lc_oversubscribed(&scene, (int)i) ? C_HI : pk > 800u ? C_HI : shade(C_WHITE, 12));
         }
     }
+    if (now >= ui.msg_until) {               /* the transport, the tempo and what is being printed */
+        t[0] = 0;
+        int_text(seq.song.bpm, v);
+        text_cat(t, v);
+        text_cat(t, " BPM ");
+        text_cat(t, BARS_NAME[seq.song.bars == 1 ? 0 : seq.song.bars == 2 ? 1 : 2]);
+        if (seq.playing)
+            text_cat(t, seq.pass == 0 && set.print ? "  PRE-ROLL" : "  PLAY");
+        if (set.print && seq.playing && seq.pass > 0) {
+            text_cat(t, " PRINT ");
+            text_cat(t, PRINT_NAME[set.print]);
+        }
+        if (ui.rec)
+            text_cat(t, "  REC");
+        px_text(8, 22, 1, t, seq.playing ? C_HI : TAG);
+    }
     cv_blit(0, 0);
     for (c = 0; c < LC_CHANNELS; c++)
         draw_cell(c);
@@ -897,6 +1272,13 @@ static void draw(void)
         card(2, "TRANS", v, ((int32_t)set.trans[c] + 24) * 46 / 48);
         int_text(set.cap[c], v);
         card(3, "VOICES", v, (int32_t)set.cap[c] * 46 / LC_CAP_MAX);
+    } else if (ui.page >= PG_SEQ1 && ui.page < PG_ENG0) {
+        for (i = 0; i < 4; i++) {
+            char lab[12];
+            int32_t fill;
+            seq_card((int)i, lab, v, &fill);
+            card((int)i, lab, v, fill);
+        }
     } else {
         for (i = 0; i < 4; i++) {
             int id = page_id(ui.page, (int)i);
@@ -922,20 +1304,11 @@ void app_ui_init(void)
 void app_frame(void)
 {
     static uint32_t last_ble, last_midi;
+    static int last_step = -1;
+    int stepped;
     uint32_t i, now = plat_ms();
     input();
     speak();
-    if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
-        static int found;
-        int n = ui.looking ? btdev_count() : 0, ev;
-        btdev_page(ui.looking && !set.ble_off);
-        if (n > found && btdev_pick() < n)
-            ble_device_say();
-        found = n;
-        while ((ev = btdev_event()) != BTDEV_NONE)   /* a device connected, given up or lost */
-            if (ev == BTDEV_CONNECTED || ev == BTDEV_NO_ANSWER || ev == BTDEV_LOST)
-                app_say("DEVICE", btdev_word(ev));
-    }
     if (midi_count != last_midi) {
         last_midi = midi_count;
         ui.redraw = 1;
@@ -965,6 +1338,8 @@ void app_frame(void)
             ui.redraw = 1;
         }
     }
+    stepped = seq.playing ? seq.step != last_step : last_step != -1;
+    last_step = seq.playing ? seq.step : -1;
     {                                        /* the decks: records turn, arms swing, bars jump */
         uint32_t dt = now - ui.anim_at;
         int moving[LC_CHANNELS];
@@ -977,14 +1352,14 @@ void app_frame(void)
             ui.meter[i] = m > was ? m : was * 0.88f;
             if (ui.meter[i] < 0.01f)
                 ui.meter[i] = 0.0f;
-            ui.spin[i] += ((lc_voices(&scene, (int)i) > 0 && !set.mute[i] ? 0.55f : 0.0f) - spin) * (k > 1.0f ? 1.0f : k);
+            ui.spin[i] += (((lc_voices(&scene, (int)i) > 0 || seq.playing) && !set.mute[i] ? 0.55f : 0.0f) - spin) * (k > 1.0f ? 1.0f : k);
             if (ui.spin[i] < 0.004f)
                 ui.spin[i] = 0.0f;
             ui.ang[i] += ui.spin[i] * 6.2831853f * (float)dt * 0.001f;
             if (ui.ang[i] > 6.2831853f)
                 ui.ang[i] -= 6.2831853f;
             ui.arm[i] = arm < goal ? (arm + step > goal ? goal : arm + step) : (arm - step < goal ? goal : arm - step);
-            moving[i] = ui.meter[i] != was || ui.spin[i] != spin || ui.arm[i] != arm;
+            moving[i] = ui.meter[i] != was || ui.spin[i] != spin || ui.arm[i] != arm || stepped;
         }
         if (ui.redraw) {
             ui.redraw = 0;
@@ -1026,6 +1401,44 @@ int app_expect(const char *what, int *got)
         *got = set.preset[atoi(what + 6) % LC_CHANNELS];
     else if (!strncmp(what, "pool", 4))      /* poolN: voices in use on core N */
         *got = lc_pool_used(&scene, atoi(what + 4) & 1);
+    else if (!strcmp(what, "bpm"))
+        *got = seq.song.bpm;
+    else if (!strcmp(what, "bars"))
+        *got = seq.song.bars;
+    else if (!strcmp(what, "playing"))
+        *got = seq.playing;
+    else if (!strcmp(what, "rec"))
+        *got = ui.rec;
+    else if (!strcmp(what, "pass"))
+        *got = (int)seq.pass;
+    else if (!strcmp(what, "print"))
+        *got = set.print;
+    else if (!strcmp(what, "cursor"))
+        *got = ui.cursor;
+    else if (!strcmp(what, "stepnote"))
+        *got = cur_step(set.sel)->note;
+    else if (!strcmp(what, "stepvel"))
+        *got = cur_step(set.sel)->vel;
+    else if (!strcmp(what, "steplen"))
+        *got = cur_step(set.sel)->len;
+    else if (!strcmp(what, "lock"))
+        *got = cur_step(set.sel)->lock_id;
+    else if (!strcmp(what, "lockval"))
+        *got = cur_step(set.sel)->lock_val;
+    else if (!strcmp(what, "pat"))
+        *got = seq.song.trk[set.sel].cur;
+    else if (!strcmp(what, "plen"))
+        *got = cur_pat(set.sel)->length;
+    else if (!strcmp(what, "scale"))
+        *got = seq.song.scale;
+    else if (!strcmp(what, "root"))
+        *got = seq.song.root;
+    else if (!strcmp(what, "chord"))
+        *got = seq.song.trk[set.sel].chord;
+    else if (!strncmp(what, "fx", 2))        /* fxN: the selected channel's effect setting N */
+        *got = set.fx[set.sel][atoi(what + 2) % FX_NP];
+    else if (!strcmp(what, "ble"))
+        *got = !set.ble_off;
     else if (!strcmp(what, "cores"))         /* 1: the second core runs */
         *got = two_cores;
     else if (!strcmp(what, "dirty"))

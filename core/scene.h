@@ -12,6 +12,7 @@
 
 #include "dsp.h"
 #include "engine.h"
+#include "fx.h"
 
 #define LC_CHANNELS 4
 #define LC_BLOCK 256u                /* the most frames one render call takes */
@@ -40,14 +41,21 @@ typedef struct {
     float level;                     /* 0..1 */
     float pan;                       /* 0 left, 0.5 centre, 1 right */
     uint8_t mute, cap;
+    uint8_t lock_id;                 /* a parameter locked for the current step (LC_NP: none) */
+    uint8_t lock_val;
     float peak;                      /* the loudest sample of the last block, after level and pan (0 when muted) */
-    float tl[LC_BLOCK];              /* the channel's voices, summed, before level and pan */
+    float tl[LC_BLOCK];              /* the channel's voices, summed, before the effects, level and pan */
+    float fl[LC_BLOCK], fr[LC_BLOCK];    /* after the effects */
+    uint8_t fxp[FX_NP];              /* the effects' settings */
 } lc_channel;
 
 typedef struct {
     lc_channel ch[LC_CHANNELS];
     lc_pool pool[2];
     wt_bank wt;                      /* the wavetables, built by lc_init */
+    lc_fx fx[LC_CHANNELS];           /* each channel's effects */
+    volatile int32_t step_samples;   /* a sixteenth note in samples, for the delays */
+    int8_t stem;                     /* -1: every channel is heard; else only this one (a stem pass) */
 } lc_scene;
 
 void lc_init(lc_scene *s);
@@ -55,6 +63,9 @@ int lc_core_of(int ch);              /* 0 or 1: the core that renders the channe
 void lc_patch_set(lc_scene *s, int ch, int engine, const uint8_t *p);   /* a whole patch, for an engine */
 void lc_param_set(lc_scene *s, int ch, int idx, int v);
 void lc_cap_set(lc_scene *s, int ch, int cap);
+void lc_lock_set(lc_scene *s, int ch, int id, int val);   /* id LC_NP or more clears the lock */
+void lc_fx_set(lc_scene *s, int ch, int idx, int v);      /* one effect setting */
+void lc_stem_set(lc_scene *s, int ch);                    /* -1: the mix */
 void lc_note_on(lc_scene *s, int ch, int note, float vel);
 void lc_note_off(lc_scene *s, int ch, int note);
 void lc_all_off(lc_scene *s);        /* every voice of every channel silent now */

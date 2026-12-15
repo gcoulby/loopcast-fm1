@@ -7,9 +7,9 @@ expect sel 0
 expect page 0
 key 7 down 90
 wait 60
-expect voices0 1
-expect pool0 1
-expect midi_out 1
+expect voices0 3
+expect pool0 3
+expect midi_out 3
 shot key.png
 key 7 up
 wait 30
@@ -43,14 +43,14 @@ expect cap1 4
 # the pages: EDIT steps through the engine's pages, then the filter's; ENV through amplitude and filter
 tap EDIT
 wait 30
-expect page 6
+expect page 13
 expect p17 1
 turn K1 1
 wait 30
 expect p17 2
 tap EDIT
 wait 30
-expect page 7
+expect page 14
 tap EDIT
 wait 30
 expect page 1
@@ -62,7 +62,7 @@ wait 30
 expect page 2
 tap EDIT
 wait 30
-expect page 6
+expect page 13
 tap ENV
 wait 30
 expect page 3
@@ -142,3 +142,109 @@ expect pool1 2
 wav note.wav
 wait 200
 wavstop
+# the sequencer: the scene page (tempo, loop, print), then transport
+tap GLO
+wait 30
+expect page 8
+expect bpm 84
+turn K1 6
+wait 30
+expect bpm 90
+turn K2 1
+wait 30
+expect bars 2
+turn K3 1
+wait 30
+expect print 1
+turn K3 -1
+wait 30
+expect print 0
+turn K4 -1
+wait 30
+expect ble 0
+turn K4 1
+wait 30
+expect ble 1
+# transport: PLAY starts the loop and the pattern sounds on its own
+tap PLAY
+wait 600
+expect playing 1
+expect pass 0
+wait 6000
+expect pass 1
+tap PLAY
+wait 100
+expect playing 0
+# print pre-roll: with MIX on, the first pass is silent and counts as pass 0
+turn K3 1
+tap PLAY
+wait 200
+expect playing 1
+tap PLAY
+wait 50
+turn K3 -1
+# step edit on channel 1: the cursor, the note, the lock
+turn SELECT -9
+tap SEQ
+wait 30
+expect page 6
+turn K1 2
+wait 30
+expect cursor 2
+turn K2 3
+wait 30
+tap SEQ
+wait 30
+expect page 7
+turn K1 1
+wait 30
+expect lock 0
+turn K3 1
+wait 30
+expect pat 1
+turn K4 -4
+wait 30
+expect plen 12
+turn K3 -1
+# scale and chord pages
+tap SEL
+wait 30
+expect page 9
+turn K1 2
+wait 30
+expect scale 4
+turn K2 3
+wait 30
+expect root 3
+tap ARP
+wait 30
+expect page 10
+turn K1 1
+wait 30
+expect chord 2
+# record: REC armed and stopped enters a step at the cursor, which advances
+tap REC
+wait 30
+expect rec 1
+key 9 down 90
+wait 30
+key 9 up
+wait 30
+expect cursor 3
+tap REC
+wait 30
+expect rec 0
+# effects: two pages of knobs; the settings are kept per channel
+tap FX
+wait 30
+expect page 11
+expect fx3 0
+turn K4 3
+wait 30
+expect fx3 6
+tap FX
+wait 30
+expect page 12
+turn K2 5
+wait 30
+expect fx5 10
