@@ -5,7 +5,7 @@
   "author": "Graham Coulby",
   "license": "MPL-2.0",
   "tagline": "a four-channel loop synth for printing melodic samples",
-  "description": "A four-channel loop synth for making melodic and harmonic samples beside an MPC. Each channel has its own engine (subtractive, FM, wavetable, additive or wave-shaping), patterns, effects, level and pan. Build one looping scene with a 32-step sequencer, scale lock, chords and parameter locks, then print it over USB audio as a mix or as four stems, with reverb and delay tails folded onto the loop start. Four channels on both cores.",
+  "description": "A four-channel loop synth for making melodic and harmonic samples beside an MPC. Each channel has its own engine (subtractive, FM, wavetable, additive, wave-shaping, bass or drums), patterns, effects, level and pan. Build one looping scene with 19 factory scenes to start from, a 32-step sequencer played from the keys, scale lock, chords and parameter locks, then print it over USB audio as a mix or as four stems, with reverb and delay tails folded onto the loop start. Four channels on both cores.",
   "tags": ["synth", "sequencer", "chords", "fm"],
   "install": "https://gcoulby.github.io/loopcast-fm1/install/",
   "site": "https://gcoulby.github.io/loopcast-fm1/",
