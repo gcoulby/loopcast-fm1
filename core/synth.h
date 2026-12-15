@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Copyright (C) 2026 Graham */
+ * Copyright (C) 2026 Graham Coulby */
 /* The engine core's starting point: plain C99, no FM-1 and no OS, so it compiles for the device and natively for the
  * host tests. Single-precision floats only (the AC79 has no double FPU), no libm (its own sine), no allocation, and
  * the same output for the same input every time (randomness from a counter-based hash).

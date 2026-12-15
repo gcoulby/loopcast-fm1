@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Copyright (C) 2026 Graham
+# Copyright (C) 2026 Graham Coulby
 # The manual's screenshots (app/docs/img), from the host simulator running app/tests/screens.txt, saved again
 # with Pillow's lossless compression (the simulator's own PNGs are about twenty times bigger).
 #   tools/shots.sh

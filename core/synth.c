@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Copyright (C) 2026 Graham */
+ * Copyright (C) 2026 Graham Coulby */
 #include "synth.h"
 
 #define TAB 1024

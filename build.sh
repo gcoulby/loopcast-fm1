@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Copyright (C) 2026 Graham
+# Copyright (C) 2026 Graham Coulby
 # Build LOOPCAST with fm1-base (base/).
 #   ./build.sh                  app/build/loopcast.fwsc (dev package)
 #   ./build.sh --host           the host simulator: app/build/host/loopcast_host

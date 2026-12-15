@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "loopcast",
   "name": "LOOPCAST",
-  "author": "Graham",
+  "author": "Graham Coulby",
   "license": "MPL-2.0",
   "tagline": "a four-channel loop synth for printing melodic samples",
   "description": "TODO: a paragraph on what it does, up to 600 characters.",

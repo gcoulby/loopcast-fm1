@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Copyright (C) 2026 Graham
+# Copyright (C) 2026 Graham Coulby
 # Host tests: the engine core natively (tests/core_test.c against tests/golden.txt), then the app in fm1-base's host
 # simulator (every app/tests/*.txt).
 #   tests/run_tests.sh                    run everything

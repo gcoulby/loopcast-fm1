@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Copyright (C) 2026 Graham */
+ * Copyright (C) 2026 Graham Coulby */
 /* Host tests of the engine core (core/), compiled natively by tests/run_tests.sh:
  *   tests/core_test GOLDEN_FILE [--update]
  * Checks the core's own maths against libm, its behaviour (voices, stealing, silence), that it renders the same
