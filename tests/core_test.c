@@ -2,17 +2,17 @@
  * Copyright (C) 2026 Graham Coulby */
 /* Host tests of the engine core (core/), compiled natively by tests/run_tests.sh:
  *   tests/core_test GOLDEN_FILE [--update]
- * Checks the core's own maths against libm, its behaviour (voices, stealing, silence), that it renders the same
- * twice, and the hash of each render against the golden file. A golden hash changes only when the sound is meant to
- * change: then GOLDEN_UPDATE=1 tests/run_tests.sh rewrites the file, and the commit says why. */
+ * Checks the core's own maths against libm, the engine's behaviour (filter, envelopes, voices, pools, caps, stealing,
+ * stems), that it renders the same twice, and the hash of each render against the golden file. A golden hash changes
+ * only when the sound is meant to change: then GOLDEN_UPDATE=1 tests/run_tests.sh rewrites the file, and the commit
+ * says why. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "scene.h"
-#include "synth.h"
 
-#define BLOCK 256u
+#define BLOCK LC_BLOCK
 
 static int failures;
 
@@ -24,9 +24,8 @@ static void check(int ok, const char *what)
 }
 
 /* FNV-1a over the bit patterns of the samples */
-static uint32_t hash_floats(const float *x, size_t n)
+static uint32_t hash_floats(uint32_t h, const float *x, size_t n)
 {
-    uint32_t h = 0x811c9dc5u;
     size_t i;
     for (i = 0; i < n; i++) {
         uint32_t u;
@@ -41,186 +40,398 @@ static uint32_t hash_floats(const float *x, size_t n)
 }
 
 static struct {
-    const char *name;
+    char name[48];
     uint32_t hash;
 } results[64];
 static int nresults;
 
 static void record(const char *name, uint32_t h)
 {
-    results[nresults].name = name;
+    snprintf(results[nresults].name, sizeof results[nresults].name, "%s", name);
     results[nresults].hash = h;
     nresults++;
 }
 
+static int all_finite(const float *x, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (!(x[i] == x[i]) || x[i] > 1e6f || x[i] < -1e6f)
+            return 0;
+    return 1;
+}
+
 typedef struct {
-    float at;   /* seconds */
-    int note;
-    float vel;  /* 0: off */
+    float at;                        /* seconds */
+    int ch, note;
+    float vel;                       /* 0: off */
 } event;
 
-/* renders `seconds` with a script of events; returns the hash, and the peak in *peak */
-static uint32_t render(const event *ev, int nev, float seconds, float *peak)
+/* a render of `seconds` of the scene with a script of events: the hash over every block, the loudest sample, and
+ * the last block's left channel */
+typedef struct {
+    uint32_t hash;
+    float peak;
+    int bad;
+    float last[BLOCK];
+} run_t;
+
+static void run(lc_scene *sc, const event *ev, int nev, float seconds, run_t *out)
 {
-    static syn_state s;
-    float l[BLOCK], r[BLOCK];
-    uint32_t h = 0x811c9dc5u, done = 0, total = (uint32_t)(seconds * SYN_RATE);
+    static float l[BLOCK], r[BLOCK];
+    uint32_t done = 0, total = (uint32_t)(seconds * DSP_RATE), k;
     int next = 0;
-    syn_init(&s);
-    *peak = 0.0f;
+    out->hash = 0x811c9dc5u;
+    out->peak = 0.0f;
+    out->bad = 0;
     while (done < total) {
-        uint32_t k;
-        while (next < nev && (uint32_t)(ev[next].at * SYN_RATE) <= done) {
+        while (next < nev && (uint32_t)(ev[next].at * DSP_RATE) <= done) {
             if (ev[next].vel > 0.0f)
-                syn_note_on(&s, ev[next].note, ev[next].vel);
+                lc_note_on(sc, ev[next].ch, ev[next].note, ev[next].vel);
             else
-                syn_note_off(&s, ev[next].note);
+                lc_note_off(sc, ev[next].ch, ev[next].note);
             next++;
         }
-        syn_render(&s, l, r, BLOCK);
         for (k = 0; k < BLOCK; k++)
-            if (!(fabsf(l[k]) <= *peak))
-                *peak = fabsf(l[k]) == fabsf(l[k]) ? fabsf(l[k]) : 99.0f;   /* NaN shows as 99 */
-        h ^= hash_floats(l, BLOCK) * 31u ^ hash_floats(r, BLOCK);
+            l[k] = r[k] = 0.0f;
+        lc_core_render(sc, 0, l, r, BLOCK);
+        lc_core_render(sc, 1, l, r, BLOCK);
+        out->bad |= !all_finite(l, BLOCK) || !all_finite(r, BLOCK);
+        for (k = 0; k < BLOCK; k++)
+            if (fabsf(l[k]) > out->peak)
+                out->peak = fabsf(l[k]);
+        out->hash = hash_floats(out->hash, l, BLOCK) * 31u ^ hash_floats(0x811c9dc5u, r, BLOCK);
+        memcpy(out->last, l, sizeof out->last);
         done += BLOCK;
     }
-    return h;
 }
 
 static void test_math(void)
 {
-    static syn_state s;
-    float worst = 0.0f, x;
-    syn_init(&s);                                   /* (fills the sine table) */
+    float worst = 0.0f, x, worst2 = 0.0f;
+    dsp_init();
     for (x = -2.0f; x <= 2.0f; x += 0.001f) {
-        float e = fabsf(syn_sin(x) - (float)sin(6.283185307179586 * x));
+        float e = fabsf(dsp_sin(x) - (float)sin(6.283185307179586 * x));
         if (e > worst)
             worst = e;
     }
-    printf("math: sine error %.2g\n", worst);
+    for (x = -20.0f; x <= 20.0f; x += 0.01f) {
+        float e = fabsf(dsp_exp2(x) / (float)pow(2.0, x) - 1.0f);
+        if (e > worst2)
+            worst2 = e;
+    }
+    printf("math: sine error %.2g, exp2 relative error %.2g\n", worst, worst2);
     check(worst < 1e-4f, "the table sine is within 1e-4 of libm's");
-    check(fabsf(syn_mtof(69.0f) - 440.0f) < 0.01f && fabsf(syn_mtof(81.0f) - 880.0f) < 0.05f, "A4 is 440 Hz, A5 880");
-    check(syn_rand(1, 2, 3, 4) == syn_rand(1, 2, 3, 4) && syn_rand(1, 2, 3, 4) != syn_rand(1, 2, 3, 5),
+    check(worst2 < 1e-4f, "the exponential is within 1e-4 of libm's");
+    check(fabsf(dsp_mtof(69.0f) - 440.0f) < 0.01f && fabsf(dsp_mtof(81.0f) - 880.0f) < 0.05f, "A4 is 440 Hz, A5 880");
+    check(dsp_rand(1, 2, 3, 4) == dsp_rand(1, 2, 3, 4) && dsp_rand(1, 2, 3, 4) != dsp_rand(1, 2, 3, 5),
           "the hash is stateless and moves with its index");
 }
 
-static void test_voices(void)
+/* the sum of absolute differences of a render: how much high frequency there is */
+static float roughness(const run_t *r)
 {
-    static const event one[] = {{0.0f, 60, 1.0f}, {0.5f, 60, 0.0f}};
-    static const event many[] = {{0.00f, 60, 0.5f}, {0.01f, 62, 0.5f}, {0.02f, 64, 0.5f}, {0.03f, 65, 0.5f},
-                                 {0.04f, 67, 0.5f}, {0.05f, 69, 0.5f}, {0.06f, 71, 0.5f}, {0.07f, 72, 0.5f},
-                                 {0.08f, 74, 0.5f}, {0.09f, 76, 0.5f}};
-    float pk, pk2;
-    uint32_t h1 = render(one, 2, 1.0f, &pk), h2 = render(one, 2, 1.0f, &pk2);
-    static syn_state s;
-    printf("voices\n");
-    check(h1 == h2, "the same events render the same twice");
-    check(pk > 0.1f && pk <= 1.0f, "one note sounds, within full scale");
-    record("one", h1);
-    record("many", render(many, 10, 1.0f, &pk));
-    check(pk <= 4.0f, "ten notes on eight voices stay bounded");
-    syn_init(&s);
-    {
-        int i;
-        for (i = 0; i < 10; i++)
-            syn_note_on(&s, 60 + i, 0.5f);
-    }
-    check(syn_active(&s) == SYN_VOICES, "ten notes take every voice and steal, never more");
+    float s = 0.0f;
+    int k;
+    for (k = 1; k < (int)BLOCK; k++)
+        s += fabsf(r->last[k] - r->last[k - 1]);
+    return s;
 }
 
-/* the scene: set up four channels with their own notes, pans and levels */
-static void scene_setup(lc_scene *sc, int only)
+static void blocks(lc_scene *sc, int n)     /* renders and discards n blocks */
+{
+    static float l[BLOCK], r[BLOCK];
+    int b;
+    uint32_t k;
+    for (b = 0; b < n; b++) {
+        for (k = 0; k < BLOCK; k++)
+            l[k] = r[k] = 0.0f;
+        lc_core_render(sc, 0, l, r, BLOCK);
+        lc_core_render(sc, 1, l, r, BLOCK);
+    }
+}
+
+static void test_engine(void)
+{
+    static lc_scene a, b;
+    static run_t ra, rb, rc;
+    static const event held[] = {{0.0f, 0, 48, 1.0f}};
+    uint8_t p[SUB_NPARAM];
+    int i;
+    printf("engine\n");
+    lc_init(&a);
+    lc_init(&b);
+    run(&a, held, 1, 0.5f, &ra);
+    run(&b, held, 1, 0.5f, &rb);
+    check(ra.hash == rb.hash, "the same notes render the same twice");
+    check(ra.peak > 0.02f && ra.peak < 1.0f && !ra.bad, "a note sounds, within bounds, with no NaN");
+    for (i = 0; i < SUB_NPARAM; i++)
+        p[i] = SUB_PRESETS[2].p[i];                /* the pluck, filter shut then open */
+    p[P_CUTOFF] = 10;
+    p[P_FENV] = 50;
+    p[P_RESO] = 0;
+    lc_init(&a);
+    lc_patch_set(&a, 0, p);
+    run(&a, held, 1, 0.0058f, &ra);             /* the first block, while the note is loud */
+    p[P_CUTOFF] = 90;
+    lc_init(&b);
+    lc_patch_set(&b, 0, p);
+    run(&b, held, 1, 0.0058f, &rb);
+    printf("  roughness: cutoff 10 %.2f, cutoff 90 %.2f\n", roughness(&ra), roughness(&rb));
+    check(roughness(&ra) > 0.001f && roughness(&rb) > 3.0f * roughness(&ra), "a lower cutoff takes out the high frequencies");
+    for (i = 0; i < SUB_NPARAM; i++)
+        p[i] = SUB_PRESETS[6].p[i];                /* the wobble: the most resonant, the busiest LFO */
+    p[P_RESO] = 100;
+    p[P_CUTOFF] = 100;
+    lc_init(&a);
+    lc_patch_set(&a, 0, p);
+    lc_note_on(&a, 0, 100, 1.0f);
+    run(&a, held, 1, 1.0f, &ra);
+    check(!ra.bad && ra.peak < 4.0f, "full resonance at full cutoff stays finite and bounded");
+    p[P_FTYPE] = 2;
+    lc_init(&a);
+    lc_patch_set(&a, 0, p);
+    run(&a, held, 1, 0.5f, &ra);
+    check(!ra.bad && ra.peak < 4.0f, "the high-pass stays finite and bounded");
+    lc_init(&a);                                   /* the pad: a note, its key held, then let go */
+    lc_note_on(&a, 0, 60, 1.0f);
+    blocks(&a, 40);
+    check(lc_voices(&a, 0) == 1, "a voice sounds while the key is down");
+    lc_note_off(&a, 0, 60);
+    blocks(&a, 4);
+    check(lc_voices(&a, 0) == 1, "and in its release");
+    blocks(&a, 800);
+    check(lc_voices(&a, 0) == 0, "a released voice ends and is free");
+    for (i = 0; i < SUB_NPARAM; i++)
+        p[i] = SUB_PRESETS[2].p[i];
+    lc_init(&a);
+    lc_patch_set(&a, 0, p);
+    run(&a, held, 1, 4.0f, &ra);
+    check(lc_voices(&a, 0) == 0, "a plucked voice that has died away frees itself while the key is held");
+    lc_init(&a);                                   /* a tame range of every parameter: clamped, never broken */
+    memset(p, 255, sizeof p);
+    lc_patch_set(&a, 0, p);
+    check(a.ch[0].p[P_WAVE1] == 3 && a.ch[0].p[P_CUTOFF] == 100, "parameters are held to their range");
+    run(&a, held, 1, 0.5f, &rc);
+    check(!rc.bad, "every parameter at its limit still renders finite samples");
+}
+
+static void test_pool(void)
+{
+    static lc_scene s;
+    int i, held = 0;
+    printf("pool\n");
+    lc_init(&s);
+    lc_cap_set(&s, 0, 3);
+    for (i = 0; i < 5; i++)
+        lc_note_on(&s, 0, 60 + i, 0.8f);
+    check(lc_voices(&s, 0) == 3, "a channel never holds more than its cap");
+    for (i = 0; i < LC_POOL; i++)
+        if (s.pool[0].v[i].used && (s.pool[0].v[i].d.note == 60 || s.pool[0].v[i].d.note == 61))
+            held++;
+    check(held == 0, "the oldest notes are the ones stolen");
+    lc_init(&s);
+    lc_cap_set(&s, 0, 8);
+    lc_cap_set(&s, 1, 8);
+    for (i = 0; i < 8; i++)
+        lc_note_on(&s, 0, 40 + i, 0.8f);
+    for (i = 0; i < 8; i++)
+        lc_note_on(&s, 1, 60 + i, 0.8f);
+    check(lc_oversubscribed(&s, 0), "caps that add up to more than the pool are reported");
+    check(lc_pool_used(&s, 0) == LC_POOL, "the pool is full, never over");
+    check(lc_voices(&s, 0) + lc_voices(&s, 1) == LC_POOL, "the two channels share it");
+    lc_init(&s);
+    check(!lc_oversubscribed(&s, 0) && !lc_oversubscribed(&s, 1), "the default caps fit the pool");
+    lc_note_on(&s, 0, 60, 1.0f);
+    lc_note_on(&s, 0, 62, 1.0f);
+    lc_note_off(&s, 0, 60);
+    for (i = 0; i < 5; i++)
+        lc_note_on(&s, 0, 70 + i, 1.0f);                 /* cap 6: the fifth new note forces a steal */
+    {
+        int has60 = 0, has62 = 0;
+        for (i = 0; i < LC_POOL; i++) {
+            has60 |= s.pool[0].v[i].used && s.pool[0].v[i].d.note == 60;
+            has62 |= s.pool[0].v[i].used && s.pool[0].v[i].d.note == 62;
+        }
+        check(!has60 && has62, "a note already fading is stolen before one still held");
+    }
+    lc_init(&s);
+    lc_note_on(&s, 2, 60, 1.0f);
+    lc_note_on(&s, 2, 60, 1.0f);
+    check(lc_voices(&s, 2) == 1, "the same key struck twice restarts its voice");
+    lc_note_on(&s, 3, 60, 1.0f);
+    check(lc_voices(&s, 3) == 1 && lc_voices(&s, 2) == 1 && lc_pool_used(&s, 1) == 2 && lc_pool_used(&s, 0) == 0,
+          "channels 3 and 4 use core 1's pool, and the first two are untouched");
+    lc_all_off(&s);
+    check(lc_pool_used(&s, 0) + lc_pool_used(&s, 1) == 0, "all off empties the pools");
+}
+
+/* four channels on their own presets, notes, pans and levels */
+static void scene_setup(lc_scene *sc)
 {
     int c;
     lc_init(sc);
+    for (c = 0; c < LC_CHANNELS; c++)
+        lc_patch_set(sc, c, SUB_PRESETS[c].p);
     sc->ch[0].pan = 0.2f;
     sc->ch[1].level = 0.5f;
     sc->ch[2].pan = 0.8f;
-    sc->ch[3].syn.level = 0.3f;
-    for (c = 0; c < LC_CHANNELS; c++)
-        if (only < 0 || only == c) {
-            lc_note_on(sc, c, 48 + 7 * c, 0.9f);
-            lc_note_on(sc, c, 55 + 7 * c, 0.6f);
-        }
 }
 
-/* renders `blocks` blocks; mode 0 sums the channels in order, mode 1 sums the two cores' halves, mode 2 renders
- * only channel `only` of the scene. The hash covers every block; *peak is the loudest sample, *out the last block's
- * left channel. */
-static uint32_t scene_run(int only, int mode, float *peak, float *out)
+static const event band[] = {
+    {0.00f, 0, 48, 0.9f}, {0.00f, 0, 55, 0.7f}, {0.00f, 0, 60, 0.7f}, {0.00f, 1, 36, 1.0f}, {0.30f, 1, 36, 0.0f},
+    {0.30f, 1, 43, 1.0f}, {0.10f, 2, 64, 0.8f}, {0.25f, 2, 67, 0.8f}, {0.40f, 2, 72, 0.6f}, {0.05f, 3, 76, 0.9f},
+    {0.45f, 3, 76, 0.0f}, {0.60f, 0, 48, 0.0f}, {0.60f, 0, 55, 0.0f},
+};
+
+static int by_time(const void *a, const void *b)
 {
-    static lc_scene sc;
-    static float l[LC_BLOCK], r[LC_BLOCK], l2[LC_BLOCK], r2[LC_BLOCK];
-    uint32_t h = 0x811c9dc5u, b;
-    int c;
-    scene_setup(&sc, mode == 2 ? -1 : only);
-    *peak = 0.0f;
-    for (b = 0; b < 40u; b++) {
-        uint32_t k;
-        for (k = 0; k < LC_BLOCK; k++)
-            l[k] = r[k] = l2[k] = r2[k] = 0.0f;
-        if (b == 20u)
-            for (c = 0; c < LC_CHANNELS; c++)
-                lc_note_off(&sc, c, 48 + 7 * c);
-        if (mode == 1) {
-            lc_core_render(&sc, 0, l, r, LC_BLOCK);
-            lc_core_render(&sc, 1, l2, r2, LC_BLOCK);
-            for (k = 0; k < LC_BLOCK; k++) {
-                l[k] += l2[k];
-                r[k] += r2[k];
-            }
-        } else {
-            for (c = 0; c < LC_CHANNELS; c++) {
-                static float sl[LC_BLOCK], sr[LC_BLOCK];
-                if (mode == 2) {                   /* every channel runs; only `only` is kept */
-                    for (k = 0; k < LC_BLOCK; k++)
-                        sl[k] = sr[k] = 0.0f;
-                    lc_channel_render(&sc, c, sl, sr, LC_BLOCK);
-                    if (c == only)
-                        for (k = 0; k < LC_BLOCK; k++) {
-                            l[k] = sl[k];
-                            r[k] = sr[k];
-                        }
-                } else {
-                    lc_channel_render(&sc, c, l, r, LC_BLOCK);
-                }
-            }
+    float x = ((const event *)a)->at, y = ((const event *)b)->at;
+    return x < y ? -1 : x > y;
+}
+
+static void sorted(event *out)
+{
+    memcpy(out, band, sizeof band);
+    {   /* a stable insertion sort by time (qsort is not stable) */
+        size_t i, j, n = sizeof band / sizeof band[0];
+        for (i = 1; i < n; i++) {
+            event e = out[i];
+            for (j = i; j > 0 && by_time(&out[j - 1], &e) > 0; j--)
+                out[j] = out[j - 1];
+            out[j] = e;
         }
-        for (k = 0; k < LC_BLOCK; k++)
-            if (fabsf(l[k]) > *peak)
-                *peak = fabsf(l[k]);
-        h ^= hash_floats(l, LC_BLOCK) * 31u ^ hash_floats(r, LC_BLOCK);
-        if (out)
-            for (k = 0; k < LC_BLOCK; k++)
-                out[k] = l[k];
     }
-    return h;
 }
 
 static void test_scene(void)
 {
-    static float mixl[LC_BLOCK], halfl[LC_BLOCK], a[LC_BLOCK], b[LC_BLOCK];
-    float pk, worst = 0.0f;
-    uint32_t mix = scene_run(-1, 0, &pk, mixl), k;
+    static lc_scene s1, s2, full, solo;
+    static run_t r1, r2, ra, rb;
+    static event ev[16];
+    static float l[BLOCK], r[BLOCK], l0[BLOCK], r0[BLOCK], l1[BLOCK], r1b[BLOCK];
+    size_t nev = sizeof band / sizeof band[0], k;
+    uint32_t h_full = 0x811c9dc5u, h_solo = 0x811c9dc5u;
+    float worst = 0.0f;
+    int c, same = 1;
     printf("scene\n");
-    check(pk > 0.1f && pk < 4.0f, "four channels sound, within bounds");
-    check(mix == scene_run(-1, 0, &pk, 0), "the same scene renders the same twice");
-    scene_run(-1, 1, &pk, halfl);
-    for (k = 0; k < LC_BLOCK; k++)
-        if (fabsf(mixl[k] - halfl[k]) > worst)
-            worst = fabsf(mixl[k] - halfl[k]);
-    check(worst < 1e-5f, "the two cores' halves add up to the mix");
-    {   /* channel 3 (index 2) played alone, and in the scene with the others sounding */
-        uint32_t alone = scene_run(2, 0, &pk, a), inmix = scene_run(2, 2, &pk, b);
-        int same = 1;
-        for (k = 0; k < LC_BLOCK; k++)
-            same &= a[k] == b[k];
-        check(alone == inmix && same, "a channel in the mix sounds the same as on its own (a stem)");
-        record("scene_stem", alone);
+    sorted(ev);
+    scene_setup(&s1);
+    run(&s1, ev, (int)nev, 1.0f, &r1);
+    scene_setup(&s2);
+    run(&s2, ev, (int)nev, 1.0f, &r2);
+    check(r1.peak > 0.05f && r1.peak < 4.0f && !r1.bad, "four channels sound, within bounds");
+    check(r1.hash == r2.hash, "the same scene renders the same twice");
+    record("scene_mix", r1.hash);
+    {   /* the two cores' halves add up to the mix, however the cores' work is summed */
+        scene_setup(&s1);
+        {
+            uint32_t done = 0;
+            int next = 0;
+            while (done < (uint32_t)(0.5f * DSP_RATE)) {
+                while (next < (int)nev && (uint32_t)(ev[next].at * DSP_RATE) <= done) {
+                    if (ev[next].vel > 0.0f)
+                        lc_note_on(&s1, ev[next].ch, ev[next].note, ev[next].vel);
+                    else
+                        lc_note_off(&s1, ev[next].ch, ev[next].note);
+                    next++;
+                }
+                for (k = 0; k < BLOCK; k++)
+                    l[k] = r[k] = l0[k] = r0[k] = l1[k] = r1b[k] = 0.0f;
+                for (c = 0; c < LC_CHANNELS; c++)
+                    lc_channel_render(&s1, c, l, r, BLOCK);
+                done += BLOCK;
+                if (done >= (uint32_t)(0.5f * DSP_RATE))
+                    break;
+            }
+        }
+        scene_setup(&s2);
+        {
+            uint32_t done = 0;
+            int next = 0;
+            while (done < (uint32_t)(0.5f * DSP_RATE)) {
+                while (next < (int)nev && (uint32_t)(ev[next].at * DSP_RATE) <= done) {
+                    if (ev[next].vel > 0.0f)
+                        lc_note_on(&s2, ev[next].ch, ev[next].note, ev[next].vel);
+                    else
+                        lc_note_off(&s2, ev[next].ch, ev[next].note);
+                    next++;
+                }
+                for (k = 0; k < BLOCK; k++)
+                    l0[k] = r0[k] = l1[k] = r1b[k] = 0.0f;
+                lc_core_render(&s2, 0, l0, r0, BLOCK);
+                lc_core_render(&s2, 1, l1, r1b, BLOCK);
+                done += BLOCK;
+                if (done >= (uint32_t)(0.5f * DSP_RATE))
+                    break;
+            }
+        }
+        for (k = 0; k < BLOCK; k++)
+            if (fabsf(l[k] - (l0[k] + l1[k])) > worst)
+                worst = fabsf(l[k] - (l0[k] + l1[k]));
+        check(worst < 1e-5f, "the two cores' halves add up to the mix");
     }
+    {   /* channel 3's stem: on its own, and in the mix beside a neighbour holding more notes than its cap */
+        static const event alone[] = {{0.10f, 2, 64, 0.8f}, {0.25f, 2, 67, 0.8f}, {0.40f, 2, 72, 0.6f}};
+        static const event crowd[] = {{0.00f, 3, 60, 0.9f}, {0.01f, 3, 62, 0.9f}, {0.02f, 3, 64, 0.9f},
+                                      {0.03f, 3, 65, 0.9f}, {0.04f, 3, 67, 0.9f}, {0.05f, 3, 69, 0.9f},
+                                      {0.06f, 3, 71, 0.9f}, {0.07f, 3, 72, 0.9f}, {0.08f, 3, 74, 0.9f},
+                                      {0.10f, 2, 64, 0.8f}, {0.25f, 2, 67, 0.8f}, {0.40f, 2, 72, 0.6f}};
+        uint32_t done = 0, total = (uint32_t)(0.8f * DSP_RATE);
+        int na = 0, nb = 0;
+        scene_setup(&solo);
+        scene_setup(&full);
+        for (c = 0; c < LC_CHANNELS; c++)
+            full.ch[c].mute = 0;
+        while (done < total) {
+            while (na < 3 && (uint32_t)(alone[na].at * DSP_RATE) <= done)
+                lc_note_on(&solo, 2, alone[na].note, alone[na].vel), na++;
+            while (nb < 12 && (uint32_t)(crowd[nb].at * DSP_RATE) <= done) {
+                lc_note_on(&full, crowd[nb].ch, crowd[nb].note, crowd[nb].vel);
+                nb++;
+            }
+            for (k = 0; k < BLOCK; k++)
+                l[k] = r[k] = l0[k] = r0[k] = 0.0f;
+            lc_channel_render(&solo, 2, l, r, BLOCK);
+            lc_channel_render(&full, 2, l0, r0, BLOCK);
+            lc_channel_render(&full, 3, l1, r1b, BLOCK);
+            h_solo = hash_floats(h_solo, l, BLOCK);
+            h_full = hash_floats(h_full, l0, BLOCK);
+            for (k = 0; k < BLOCK; k++)
+                same &= l[k] == l0[k] && r[k] == r0[k];
+            done += BLOCK;
+        }
+        check(lc_voices(&full, 3) <= (int)full.ch[3].cap, "the crowded neighbour stays within its cap");
+        check(same && h_solo == h_full, "a channel in the mix sounds the same as on its own (a stem), bit for bit");
+        record("scene_stem", h_solo);
+    }
+    (void)ra;
+    (void)rb;
     check(lc_core_of(0) == 0 && lc_core_of(1) == 0 && lc_core_of(2) == 1 && lc_core_of(3) == 1,
           "channels 1 and 2 are on core 0, 3 and 4 on core 1");
-    record("scene_mix", mix);
+}
+
+static void test_presets(void)
+{
+    static lc_scene s;
+    static run_t r;
+    static const event chord[] = {{0.0f, 0, 48, 0.9f}, {0.0f, 0, 55, 0.9f}, {0.0f, 0, 60, 0.9f}, {0.0f, 0, 64, 0.9f},
+                                  {0.8f, 0, 48, 0.0f}, {0.8f, 0, 55, 0.0f}, {0.8f, 0, 60, 0.0f}, {0.8f, 0, 64, 0.0f}};
+    int i, ok = 1;
+    printf("presets\n");
+    for (i = 0; i < SUB_NPRESET; i++) {
+        char name[48] = "preset_";
+        int j;
+        lc_init(&s);
+        lc_patch_set(&s, 0, SUB_PRESETS[i].p);
+        run(&s, chord, 8, 1.2f, &r);
+        ok &= !r.bad && r.peak > 0.005f && r.peak < 2.0f;
+        for (j = 0; SUB_PRESETS[i].name[j] && j < 20; j++)
+            name[7 + j] = SUB_PRESETS[i].name[j] == ' ' ? '_' : SUB_PRESETS[i].name[j];
+        name[7 + j] = 0;
+        record(name, r.hash);
+    }
+    check(ok, "every preset plays a chord, audible, finite and within bounds");
 }
 
 static int compare_golden(const char *path, int update)
@@ -274,8 +485,10 @@ int main(int argc, char **argv)
     const char *golden = argc > 1 ? argv[1] : "tests/golden.txt";
     int update = argc > 2 && !strcmp(argv[2], "--update");
     test_math();
-    test_voices();
+    test_engine();
+    test_pool();
     test_scene();
+    test_presets();
     failures += compare_golden(golden, update);
     printf(failures ? "core: %d FAILED\n" : "core: all passed\n", failures);
     return failures != 0;

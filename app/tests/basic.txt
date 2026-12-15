@@ -4,9 +4,11 @@ wait 600
 shot boot.png
 expect cores 1
 expect sel 0
+expect page 0
 key 7 down 90
 wait 60
 expect voices0 1
+expect pool0 1
 expect midi_out 1
 shot key.png
 key 7 up
@@ -31,8 +33,53 @@ turn K3 3
 wait 300
 expect level1 70
 expect pan1 60
-expect trans1 3
+expect trans1 -9
 expect level0 80
+# the voice cap, on the home page
+expect cap1 6
+turn K4 -2
+wait 30
+expect cap1 4
+# the pages: EDIT steps through osc, tone and filter; ENV through amplitude and filter
+tap EDIT
+wait 30
+expect page 1
+expect p0 1
+turn K1 1
+wait 30
+expect p0 2
+tap EDIT
+wait 30
+expect page 2
+tap EDIT
+wait 30
+expect page 3
+turn K1 5
+wait 30
+expect p6 40
+tap EDIT
+wait 30
+expect page 1
+tap ENV
+wait 30
+expect page 4
+tap ENV
+wait 30
+expect page 5
+tap LFO
+wait 30
+expect page 6
+tap HOME
+wait 30
+expect page 0
+expect mute1 0
+# PRESET loads the next patch into the channel
+turn PRESET 1
+wait 30
+expect preset1 2
+expect p0 0
+expect p6 25
+# HOME again, on the home page: mute the channel
 tap HOME
 wait 30
 expect mute1 1
@@ -40,6 +87,12 @@ tap OCT+
 wait 30
 expect octave 1
 expect dirty 1
+tap EDIT
+tap EDIT
+tap EDIT
+turn K1 5
+wait 30
+expect p6 35
 tap SAVE
 wait 30
 expect dirty 0
@@ -49,16 +102,22 @@ wait 600
 expect sel 1
 expect level1 70
 expect pan1 60
-expect trans1 3
+expect trans1 -9
+expect cap1 4
+expect preset1 2
+expect p6 35
 expect mute1 1
 expect octave 1
+expect page 0
 # MIDI channels 1 to 4 are the channels
 midi 92 3C 64
 wait 60
 expect voices2 1
+expect pool1 1
 midi 93 3E 64
 wait 60
 expect voices3 1
+expect pool1 2
 wav note.wav
 wait 200
 wavstop

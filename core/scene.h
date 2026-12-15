@@ -1,37 +1,64 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Graham Coulby */
-/* The scene: four independent channels. A channel owns its instrument, its level, pan and mute, and renders from its
- * own state into its own scratch, so it sounds the same whether it is printed alone (a stem) or summed with the
- * others (the mix). Two channels run on each core: lc_core_of says which. Plain C99, float only, no libm. */
+/* The scene: four channels, each with a subtractive patch, a level, a pan and a mute. Two channels share a voice
+ * pool on each core (lc_core_of says which): a voice is taken when a note starts, a channel never holds more than
+ * its cap, and when the pool runs out the oldest voice goes, one already fading first. While the caps on a core
+ * add up to no more than the pool, a channel never takes another's voice, so it sounds the same alone (a stem) as
+ * in the mix. Plain C99, float only, no libm. */
 #ifndef SCENE_H
 #define SCENE_H
 
 #include <stdint.h>
 
-#include "synth.h"
+#include "dsp.h"
+#include "sub.h"
 
 #define LC_CHANNELS 4
 #define LC_BLOCK 256u                /* the most frames one render call takes */
+#define LC_POOL 12                   /* voices on each core */
+#define LC_CAP_MAX 8                 /* the most a channel may hold */
+#define LC_CAP_DEFAULT 6
 
 typedef struct {
-    syn_state syn;                   /* the instrument (a placeholder sine voice until the engines arrive) */
+    sub_voice d;
+    uint8_t used, ch, gate;
+    uint32_t age;                    /* the note's number in its pool, for finding the oldest */
+} lc_voice;
+
+typedef struct {
+    lc_voice v[LC_POOL];
+    uint32_t clock;
+} lc_pool;
+
+typedef struct {
+    uint8_t p[SUB_NPARAM];           /* the patch, as the knobs show it */
+    volatile uint32_t ver;           /* counts changes to the patch: the render compiles it when this has moved */
+    uint32_t comp_ver;
+    sub_comp comp;
+    sub_lfo lfo;
     float level;                     /* 0..1 */
     float pan;                       /* 0 left, 0.5 centre, 1 right */
-    uint8_t mute;
+    uint8_t mute, cap;
     float peak;                      /* the loudest sample of the last block, after level and pan (0 when muted) */
-    float tl[LC_BLOCK], tr[LC_BLOCK];   /* the instrument's block, before level and pan */
+    float tl[LC_BLOCK];              /* the channel's voices, summed, before level and pan */
 } lc_channel;
 
 typedef struct {
     lc_channel ch[LC_CHANNELS];
+    lc_pool pool[2];
 } lc_scene;
 
 void lc_init(lc_scene *s);
 int lc_core_of(int ch);              /* 0 or 1: the core that renders the channel */
+void lc_patch_set(lc_scene *s, int ch, const uint8_t *p);
+void lc_param_set(lc_scene *s, int ch, int idx, int v);
+void lc_cap_set(lc_scene *s, int ch, int cap);
 void lc_note_on(lc_scene *s, int ch, int note, float vel);
 void lc_note_off(lc_scene *s, int ch, int note);
 void lc_all_off(lc_scene *s);        /* every voice of every channel silent now */
-int lc_voices(const lc_scene *s, int ch);   /* sounding voices on the channel */
+int lc_voices(const lc_scene *s, int ch);        /* sounding voices on the channel */
+int lc_pool_used(const lc_scene *s, int core);   /* voices in use on the core */
+int lc_oversubscribed(const lc_scene *s, int core);   /* 1: the caps on the core add up to more than its pool */
 
 /* adds the channel's block, with its level and pan, into l and r (n <= LC_BLOCK); a muted channel adds nothing */
 void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n);

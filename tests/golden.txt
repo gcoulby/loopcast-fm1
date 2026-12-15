@@ -1,6 +1,12 @@
 # Golden render hashes of the engine core (tests/core_test.c). Rewritten only by
 # GOLDEN_UPDATE=1 tests/run_tests.sh, after an intended change of the sound.
-one 2f8552e1
-many b8be3123
-scene_stem 2821e78c
-scene_mix dc67dada
+scene_mix cc96d13c
+scene_stem 950f8283
+preset_PAD 3a6ba494
+preset_SUB_BASS 7beedd32
+preset_PLUCK 19291bb0
+preset_LEAD 4d0b9cde
+preset_KEYS 0190aaa6
+preset_STRINGS e1c1357e
+preset_WOBBLE 79ead67c
+preset_ACID 84bf2a0e

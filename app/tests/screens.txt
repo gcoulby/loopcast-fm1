@@ -3,6 +3,8 @@
 wait 900
 shot screen-ready.png
 key 7 down 90 50
+key 11 down 90 50
+key 14 down 90 50
 wait 300
 turn SELECT 1
 key 9 down 90 50
@@ -10,7 +12,21 @@ turn K1 -4
 wait 600
 shot screen-playing.png
 key 7 up
+key 11 up
+key 14 up
 key 9 up
+tap EDIT
+tap EDIT
+tap EDIT
+wait 100
+shot screen-filter.png
+tap ENV
+wait 100
+shot screen-envelope.png
+tap LFO
+wait 100
+shot screen-lfo.png
+tap HOME
 turn SELECT 1
 tap HOME
 wait 100
