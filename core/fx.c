@@ -27,7 +27,7 @@ void fx_defaults(uint8_t *p)
         p[i] = FX_PARAMS[i].def;
 }
 
-static void clear_half(lc_fx *fx)
+HOT static void clear_half(lc_fx *fx)
 {
     uint32_t i;
     for (i = 0; i < FX_DLY; i++)
@@ -52,7 +52,7 @@ static void clear_half(lc_fx *fx)
 void fx_clear(lc_fx *fx)
 {
     uint32_t i, k, s;
-    clear_half(fx);
+    FAR(clear_half)(fx);
     for (i = 0; i < FX_MOD; i++)
         fx->mod[i] = 0.0f;
     for (k = 0; k < 2; k++) {
@@ -67,13 +67,13 @@ void fx_clear(lc_fx *fx)
     fx->lfo = 0.0f;
 }
 
-static float sat(float x)                /* a soft clip: full scale at three, no slope there */
+DSP_INL float sat(float x)                /* a soft clip: full scale at three, no slope there */
 {
     x = x > 3.0f ? 3.0f : x < -3.0f ? -3.0f : x;
     return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
 }
 
-static float fold(float x)               /* a triangle fold: folds back each time it passes full scale */
+DSP_INL float fold(float x)               /* a triangle fold: folds back each time it passes full scale */
 {
     float t = (x + 1.0f) * 0.25f;
     int i = (int)t;
@@ -84,13 +84,13 @@ static float fold(float x)               /* a triangle fold: folds back each tim
     return (t < 0.0f ? -t : t) - 1.0f;
 }
 
-static int16_t to_i16(float x)
+DSP_INL int16_t to_i16(float x)
 {
     x *= 8192.0f;
     return (int16_t)(x > 32767.0f ? 32767.0f : x < -32767.0f ? -32767.0f : x);
 }
 
-static float lfo_at(float ph)            /* -1..1 */
+DSP_INL float lfo_at(float ph)            /* -1..1 */
 {
     ph -= (float)(int)ph;
     if (ph < 0.0f)
@@ -98,7 +98,7 @@ static float lfo_at(float ph)            /* -1..1 */
     return dsp_sin(ph);
 }
 
-static float line_read(const float *line, uint32_t w, float back)   /* the sample `back` samples ago, linearly interpolated */
+DSP_INL float line_read(const float *line, uint32_t w, float back)   /* the sample `back` samples ago, linearly interpolated */
 {
     int32_t n = (int32_t)back;
     float f = back - (float)n;
@@ -106,7 +106,7 @@ static float line_read(const float *line, uint32_t w, float back)   /* the sampl
     return line[a] + (line[b] - line[a]) * f;
 }
 
-static float allpass(float *z, float a, float x)    /* a first-order all-pass, z holds [input, output] */
+DSP_INL float allpass(float *z, float a, float x)    /* a first-order all-pass, z holds [input, output] */
 {
     float y = a * x + z[0] - a * z[1];
     z[0] = x;
@@ -114,7 +114,7 @@ static float allpass(float *z, float a, float x)    /* a first-order all-pass, z
     return y;
 }
 
-void fx_process(lc_fx *fx, const uint8_t *p, int32_t step, const float *in, float *l, float *r, uint32_t n)
+HOT void fx_process(lc_fx *fx, const uint8_t *p, int32_t step, const float *in, float *l, float *r, uint32_t n)
 {
     const int dtype = p[FX_D_TYPE], damt = p[FX_D_AMT], tone = p[FX_D_TONE], mtype = p[FX_M_TYPE];
     const int lmix = p[FX_L_MIX], rmix = p[FX_R_MIX], rtype = p[FX_R_TYPE];

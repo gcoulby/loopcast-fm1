@@ -73,7 +73,7 @@ void vox_lfo_init(vox_lfo *l)
     l->cycle = 0;
 }
 
-float vox_lfo_step(vox_lfo *l, const vox_comp *c, uint32_t len, uint32_t seed)
+HOT float vox_lfo_step(vox_lfo *l, const vox_comp *c, uint32_t len, uint32_t seed)
 {
     float v, p = l->phase;
     switch (c->lshape) {
@@ -109,7 +109,7 @@ void vox_voice_release(vox_voice *v)
     v->astage = v->fstage = 4;
 }
 
-int vox_voice_render(vox_voice *v, const vox_comp *c, float lfo, float *out, uint32_t n)
+HOT int vox_voice_render(vox_voice *v, const vox_comp *c, float lfo, float *out, uint32_t n)
 {
     float pitch = 1.0f, tmod = 0.0f, trem = 1.0f, cut = c->cut_oct + c->keytrk * (float)(v->note - 60) * (1.0f / 12.0f);
     float k = c->k, g, a1, a2, a3, inc, x, raw[32];

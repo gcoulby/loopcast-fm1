@@ -36,7 +36,6 @@ void lc_init(lc_scene *s)
     }
 }
 
-int lc_core_of(int ch) { return ch >> 1; }
 
 void lc_patch_set(lc_scene *s, int ch, int engine, const uint8_t *p)
 {
@@ -217,14 +216,13 @@ int lc_oversubscribed(const lc_scene *s, int core)
     return sum > LC_POOL;
 }
 
-void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
+HOT static void channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
 {
     lc_channel *c = &s->ch[ch];
     lc_pool *pl = &s->pool[lc_core_of(ch)];
     float gl, gr;
     uint32_t k, at;
     int i;
-    ch_compile(s, ch);
     for (k = 0; k < n; k++)
         c->tl[k] = 0.0f;
     for (at = 0; at < n; at += STEP) {           /* the voices run even when muted, so unmuting joins in time */
@@ -255,10 +253,25 @@ void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
     }
 }
 
+HOT static void core_render(lc_scene *s, int core, float *l, float *r, uint32_t n)
+{
+    int c;
+    for (c = 0; c < LC_CHANNELS; c++)
+        if (lc_core_of(c) == core)
+            channel_render(s, c, l, r, n);
+}
+
+void lc_channel_render(lc_scene *s, int ch, float *l, float *r, uint32_t n)
+{
+    ch_compile(s, ch);
+    FAR(channel_render)(s, ch, l, r, n);
+}
+
 void lc_core_render(lc_scene *s, int core, float *l, float *r, uint32_t n)
 {
     int c;
     for (c = 0; c < LC_CHANNELS; c++)
         if (lc_core_of(c) == core)
-            lc_channel_render(s, c, l, r, n);
+            ch_compile(s, c);
+    FAR(core_render)(s, core, l, r, n);
 }

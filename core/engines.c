@@ -5,9 +5,9 @@
 #include "dsp.h"
 #include "engine.h"
 
-static float absf(float x) { return x < 0.0f ? -x : x; }
-static float wrap(float p) { return p >= 1.0f ? p - 1.0f : p; }
-static float tri(float p) { return 4.0f * (p < 0.5f ? 0.5f - p : p - 0.5f) - 1.0f; }
+DSP_INL float absf(float x) { return x < 0.0f ? -x : x; }
+DSP_INL float wrap(float p) { return p >= 1.0f ? p - 1.0f : p; }
+DSP_INL float tri(float p) { return 4.0f * (p < 0.5f ? 0.5f - p : p - 0.5f) - 1.0f; }
 static float rnd01(uint32_t seed, uint32_t a, uint32_t b, uint32_t c)
 {
     return (float)(dsp_rand(seed, a, b, c) >> 8) * (1.0f / 16777216.0f);
@@ -20,7 +20,7 @@ static const param_def SUB_P[] = {
     {"MIX", 100, SPK_NUM, 0},       {"SUB", 100, SPK_NUM, 0},       {"PW", 100, SPK_NUM, 0},
 };
 
-static float blep(float t, float dt)         /* the band-limiting correction at a step */
+DSP_INL float blep(float t, float dt)         /* the band-limiting correction at a step */
 {
     if (t < dt) {
         t /= dt;
@@ -33,7 +33,7 @@ static float blep(float t, float dt)         /* the band-limiting correction at 
     return 0.0f;
 }
 
-static float osc(int wave, float p, float dt, float pw)
+DSP_INL float osc(int wave, float p, float dt, float pw)
 {
     switch (wave) {
     case 0:
@@ -69,7 +69,7 @@ static void sub_start(eng_state *s, int note, uint32_t seed)
     s->sub.p2 = rnd01(seed, 0x5356u, (uint32_t)note, 0u);
 }
 
-static void sub_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void sub_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     float pw = c->sub.pw + tmod * 0.4f, inc2 = inc * c->sub.det, incs = inc * 0.5f;
     uint32_t i;
@@ -133,7 +133,7 @@ static void fm_start(eng_state *s, int note, uint32_t seed)
     s->fm.fb = 0.0f;
 }
 
-static void fm_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void fm_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     const uint8_t *mod = FM_MOD[c->fm.alg], car = FM_CAR[c->fm.alg];
     float idx[4], gain = 1.0f, ncar = 0.0f;
@@ -273,7 +273,7 @@ static void wt_start(eng_state *s, int note, uint32_t seed)
     s->wt.p2 = rnd01(seed, 0x5754u, (uint32_t)note, 0u);
 }
 
-static float wt_read(const int16_t *base, int f0, float ff, float ph)
+DSP_INL float wt_read(const int16_t *base, int f0, float ff, float ph)
 {
     float x = ph * (float)WT_LEN, fr;
     int i = (int)x, i1;
@@ -285,7 +285,7 @@ static float wt_read(const int16_t *base, int f0, float ff, float ph)
            ((float)b[i] + ((float)b[i1] - (float)b[i]) * fr) * ff * (1.0f / 32768.0f);
 }
 
-static void wt_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void wt_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     float pos = c->wt.pos + tmod * 0.5f + c->wt.scan * fenv, inc2 = inc * c->wt.det * c->wt.oct2, ff, norm;
     int f0;
@@ -342,7 +342,7 @@ static void add_start(eng_state *s, int note, uint32_t seed)
         s->add.ph[i] = 0.0f;
 }
 
-static void add_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void add_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     float lv[16], mult[16];
     int idx[16], cnt = 0, k;
@@ -397,7 +397,7 @@ static void ws_start(eng_state *s, int note, uint32_t seed)
     s->ws.ph[2] = rnd01(seed, 0x5753u, (uint32_t)note, 2u);
 }
 
-static float shaper(int shape, float x)
+DSP_INL float shaper(int shape, float x)
 {
     switch (shape) {
     case 0:
@@ -415,7 +415,7 @@ static float shaper(int shape, float x)
     }
 }
 
-static void ws_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void ws_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     float i2 = inc * c->ws.det, i3 = inc / c->ws.det, norm, g;
     uint32_t i;
@@ -465,7 +465,7 @@ static void bass_start(eng_state *s, int note, uint32_t seed)
     s->bass.penv = 1.0f;
 }
 
-static void bass_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void bass_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     float k = dsp_exp2(c->bass.punch * s->bass.penv * (1.0f / 12.0f));   /* the pitch drop's current ratio */
     float f = inc * k, f2 = f * c->bass.det, fs = f * 0.5f, g = 1.0f + c->bass.bite * 6.0f + (tmod > 0.0f ? tmod * 2.0f : 0.0f);
@@ -540,7 +540,7 @@ static void drum_start(eng_state *s, int note, uint32_t seed)
     s->drum.n = 0;
 }
 
-static float drum_noise(eng_state *s)
+DSP_INL float drum_noise(eng_state *s)
 {
     uint32_t x = s->drum.rng;
     x ^= x << 13;
@@ -550,12 +550,12 @@ static float drum_noise(eng_state *s)
     return (float)(int32_t)x * (1.0f / 2147483648.0f);
 }
 
-static float decay_coef(float tau)           /* the per-sample factor of an exponential with time constant tau seconds */
+DSP_INL float decay_coef(float tau)           /* the per-sample factor of an exponential with time constant tau seconds */
 {
     return dsp_exp2(-1.4427f / (tau * DSP_RATE));
 }
 
-static void drum_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
+HOT static void drum_render(eng_state *s, const eng_comp *c, float inc, float tmod, float fenv, float *raw, uint32_t n)
 {
     const int snd = c->drum.map ? s->drum.snd : c->drum.snd, k909 = c->drum.kit;
     const float dec = c->drum.decay * (1.0f + 0.5f * tmod), tune = c->drum.tune, tone = c->drum.tone, snap = c->drum.snap;

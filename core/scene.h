@@ -59,7 +59,7 @@ typedef struct {
 } lc_scene;
 
 void lc_init(lc_scene *s);
-int lc_core_of(int ch);              /* 0 or 1: the core that renders the channel */
+static inline __attribute__((always_inline)) int lc_core_of(int ch) { return ch >> 1; }   /* the core that renders a channel: 0 and 1, then 2 and 3 */
 void lc_patch_set(lc_scene *s, int ch, int engine, const uint8_t *p);   /* a whole patch, for an engine */
 void lc_param_set(lc_scene *s, int ch, int idx, int v);
 void lc_cap_set(lc_scene *s, int ch, int cap);
