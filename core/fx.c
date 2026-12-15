@@ -4,7 +4,7 @@
 
 #include "dsp.h"
 
-static const char *const DTIME_NAMES[3] = {"1/16", "DOT 1/16", "1/8"};
+static const char *const DTIME_NAMES[3] = {"1/16", "D1/16", "1/8"};
 
 const fx_def FX_PARAMS[FX_NP] = {
     {100, 0, "DRIVE", 0},   {100, 100, "TONE", 0}, {2, 2, "D TIME", DTIME_NAMES}, {100, 0, "D MIX", 0},

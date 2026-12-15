@@ -1,33 +1,93 @@
 # The manual's screenshots (app/docs/img): ./build.sh --host, then
 #   app/build/host/loopcast_host app/tests/screens.txt app/docs/img
+# (tools/shots.sh does both). The expects keep the controls honest: the test fails if they drift.
 wait 900
-shot screen-ready.png
-key 7 down 90 50
-key 11 down 90 50
-key 14 down 90 50
+expect page 0
+shot home.png
+# the loop playing: records turn, the playhead runs round each ring
+tap PLAY
+wait 2600
+expect playing 1
+shot playing.png
+# an FM electric piano on channel 2, and its pages
+turn SELECT 1
+turn ALGO 1
+wait 100
+expect eng1 1
+tap EDIT
+wait 1000
+expect page 13
+shot engine.png
+tap EDIT
+tap EDIT
+tap EDIT
 wait 300
-turn SELECT 1
-key 9 down 90 50
-turn K1 -4
-wait 600
-shot screen-playing.png
-key 7 up
-key 11 up
-key 14 up
-key 9 up
-tap EDIT
-tap EDIT
-tap EDIT
-wait 100
-shot screen-filter.png
+shot filter.png
 tap ENV
-wait 100
-shot screen-envelope.png
+wait 300
+shot envelope.png
 tap LFO
-wait 100
-shot screen-lfo.png
+wait 300
+shot lfo.png
+# the sequencer: pick a step, a note, a lock
+tap SEQ
+wait 300
+expect page 6
+turn K1 3
+turn K2 5
+wait 300
+shot step.png
+tap SEQ
+wait 300
+expect page 7
+turn K1 1
+turn K2 12
+wait 300
+shot pattern.png
+# the scene: tempo, loop length, print
+tap GLO
+turn K1 8
+turn K3 1
+wait 300
+expect page 8
+shot scene.png
+tap SEL
+turn K1 4
+wait 300
+expect page 9
+shot scale.png
+tap ARP
+turn K1 1
+wait 300
+expect page 10
+shot chord.png
+# effects
+tap FX
+turn K4 12
+turn K2 -3
+wait 300
+expect page 11
+shot effects.png
+tap FX
+turn K2 20
+turn K3 10
+wait 300
+expect page 12
+shot effects2.png
+# print: the first pass is silent, then the loop is printed
+tap GLO
+wait 300
+tap PLAY
+wait 300
+expect playing 0
+tap PLAY
+wait 2200
+expect pass 0
+shot preroll.png
+tap PLAY
 tap HOME
 turn SELECT 1
 tap HOME
-wait 100
-shot screen-muted.png
+wait 300
+expect mute2 1
+shot muted.png

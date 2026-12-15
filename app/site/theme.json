@@ -1,14 +1,14 @@
 {
-  "bg": "#0b0b0e",
-  "panel": "#131317",
-  "raise": "#1b1b20",
-  "rule": "#2a2a31",
+  "bg": "#16112a",
+  "panel": "#1d1738",
+  "raise": "#281f48",
+  "rule": "#3a3060",
   "ink": "#e9e4da",
   "muted": "#a29e96",
-  "accent": "#f0a830",
-  "accent2": "#3cc8b4",
-  "accent3": "#9a7cf0",
+  "accent": "#ffa880",
+  "accent2": "#94e6b2",
+  "accent3": "#b49cf0",
   "warn": "#ff6050",
   "focus": "#96b0cc",
-  "groups": [["Start here", 1], ["Reference", 4]]
+  "groups": [["Start here", 1], ["Making loops", 3], ["Reference", 5], ["Help", 12]]
 }

@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
-# The template's words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
+# LOOPCAST's words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
 # url: https://gcoulby.github.io/loopcast-fm1/words/
-LOOPCAST	template
-K1 OCTAVE	knob 1, octave
-K2 WAVE	knob 2, wave
+LOOPCAST	loop cast
+D TIME	delay time
+D MIX	delay mix
+D FB	delay feedback
+R MIX	reverb mix
+R SIZE	reverb size
+R DAMP	reverb damping
+LVAL	lock value
+PRE-ROLL	pre-roll
+BPM	beats per minute
+TRANS	transpose
