@@ -1,0 +1,11 @@
+{
+  "what": "A four-channel loop synth for making melodic and harmonic samples beside an MPC. Seven engines, 19 factory scenes, a step sequencer on the keys and per-channel effects; print a mix or four stems over USB audio.",
+  "displayname": "LOOPCAST",
+  "author": "Graham Coulby",
+  "kinds": ["synth", "chords"],
+  "play": "https://gcoulby.github.io/loopcast-fm1/emu/",
+  "cheat": "https://gcoulby.github.io/loopcast-fm1/manual/",
+  "image": "app/docs/img/playing.png",
+  "color": "#ffa880",
+  "sounds": "none"
+}
